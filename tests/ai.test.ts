@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { citedPages, contextChars, plainText, segment, userMessage } from "../src/ai/prompt";
+import { citedPages, compactText, contextChars, plainText, recentTurns, segment, userMessage } from "../src/ai/prompt";
 
 describe("segment", () => {
   it("kaynağı önündeki cümleye bağlar, kaynaksız cümleyi ayırır", () => {
@@ -37,5 +37,20 @@ describe("Gemini yazıya dökme", () => {
       { t: 5000, text: "Merhaba" },
       { t: 3723000, text: "Uzun ders devamı" },
     ]);
+  });
+});
+
+describe("istek boyutu", () => {
+  it("PDF metnindeki boşluk fazlasını atar, kelimelere dokunmaz", () => {
+    expect(compactText("  Normal   dağılım\t\tçan \n\n\n\n eğrisidir.  ")).toBe("Normal dağılım çan\n\neğrisidir.");
+  });
+  it("önceki turlar: son 3, kaynak etiketsiz, uzun cevap kısaltılmış", () => {
+    const turns = Array.from({ length: 5 }, (_, i) => ({ question: `S${i}`, answer: `Cevap ${i} [s. 2: "alıntı burada"].` }));
+    turns[4].answer = "x".repeat(3000);
+    const r = recentTurns(turns);
+    expect(r.map((t) => t.question)).toEqual(["S2", "S3", "S4"]);
+    expect(r[0].answer).toBe("Cevap 2 (s. 2).");
+    expect(r[2].answer.length).toBeLessThan(1300);
+    expect(r[2].answer.endsWith("…")).toBe(true);
   });
 });

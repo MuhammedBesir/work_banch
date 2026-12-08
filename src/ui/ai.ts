@@ -194,10 +194,17 @@ export class AiPanel {
   }
 
   /** Her cevabın altında: kaç token, yaklaşık ne kadar (fiyatı bilinen modellerde). */
-  private usageLine(model: string, u?: Usage): HTMLElement {
-    if (!u) return h("span");
-    const cost = estimateCost(model, u);
-    return h("div", { class: "cm-ai__usage cm-num" }, `${num(u.input)} giriş + ${num(u.output)} çıkış token${cost !== null ? ` · yaklaşık ${formatCost(cost)}` : ""}`);
+  private usageLine(model: string, u?: Usage, time?: { first: number | null; total: number }): HTMLElement {
+    const parts: string[] = [];
+    // Süre: yavaşlık modelden mi (ilk kelime geç) yoksa uzun cevaptan mı (toplam uzun) anlaşılsın.
+    const sec = (ms: number) => `${(ms / 1000).toFixed(1).replace(".", ",")} sn`;
+    if (time) parts.push(time.first !== null ? `ilk kelime ${sec(time.first)} · toplam ${sec(time.total)}` : `toplam ${sec(time.total)}`);
+    if (u) {
+      const cost = estimateCost(model, u);
+      parts.push(`${num(u.input)} giriş + ${num(u.output)} çıkış token${cost !== null ? ` · yaklaşık ${formatCost(cost)}` : ""}`);
+    }
+    if (!parts.length) return h("span");
+    return h("div", { class: "cm-ai__usage cm-num", title: "İlk kelime: soruyu gönderdikten sonra cevabın ilk parçasının geldiği an" }, parts.join(" · "));
   }
 
   private appendWarning(): void {
@@ -416,6 +423,8 @@ export class AiPanel {
     this.sendBtn.classList.add("is-stop");
     let text = "";
     let frame = 0;
+    const t0 = performance.now();
+    let first: number | null = null;
     const model = s.mode === "off" ? "" : s.models[s.mode];
     try {
       const res = await client.ask(s, {
@@ -427,6 +436,7 @@ export class AiPanel {
         // Cevap parça parça gelir; her parçada baştan çizmek uzun cevapta arayüzü kasar: en çok ~12 kez/sn çizilir.
         onText: (d) => {
           text += d;
+          first ??= performance.now() - t0;
           if (frame) return;
           frame = window.setTimeout(() => {
             frame = 0;
@@ -455,7 +465,7 @@ export class AiPanel {
           this.spent += estimateCost(model, res.usage) ?? 0;
           this.spentEl.textContent = this.spent ? formatCost(this.spent) : "";
         }
-        turn.append(this.usageLine(model, res.usage), this.answerActions(res.text, question, scope));
+        turn.append(this.usageLine(model, res.usage, { first, total: performance.now() - t0 }), this.answerActions(res.text, question, scope));
         if (question === CARD_PROMPT) {
           const n = this.actions.suggestCards(res.text);
           if (!n) answer.append(h("p", { class: "cm-muted", text: "Cevapta kart biçimi bulunamadı; yeniden üretmeyi dene." }));

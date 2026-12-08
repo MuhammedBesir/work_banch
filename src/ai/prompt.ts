@@ -22,15 +22,39 @@ Kullanıcı mesajındaki <belge> etiketinin içi, öğrencinin açtığı PDF'te
 
 Cevap biçimi:
 - Türkçe, sade ve kısa yaz; öğrencinin anlayacağı dille açıkla, gerekiyorsa küçük bir örnek ver.
-- Belgeye dayanan her cümlenin sonuna kaynağını şu biçimde ekle: [s. SAYFA: "alıntı"]. Alıntı, o sayfanın metninde harfi harfine geçen 3–10 kelimelik bir parça olmalı.
+- Belgeye dayanan her cümlenin sonuna kaynağını şu biçimde ekle: [s. SAYFA: "alıntı"]. Alıntı, o sayfanın metninde harfi harfine geçen 3–6 kelimelik kısa bir parça olmalı.
+- Belgeden uzun parçaları olduğu gibi aktarma; kendi cümlelerinle anlat (çeviri istenirse çevirmek serbest).
 - Belgede olmayan genel bilgi eklersen o cümleye kaynak koyma; öğrenci kaynaksız cümleleri ayrıca kontrol edecek.
 - Belge sorunun cevabını içermiyorsa bunu açıkça söyle, uydurma.
 - Başlık ve tablo kullanma; paragraflar ve gerektiğinde "- " ile başlayan kısa maddeler yaz.
 - Matematik ifadelerini LaTeX ile yaz: satır içinde $...$, ayrı satırda $$...$$ (örnek: $\mu_{\bar{A}}(x) = 1 - \mu_A(x)$). Düz para tutarı için $ kullanma.`;
 
+/**
+ * PDF metnindeki boşluk fazlası (sütun boşlukları, satır sonu boşlukları, art arda boş satırlar) atılır:
+ * aynı içerik daha az token tutar, istek daha çabuk gider ve ücretsiz kota daha geç dolar. Kelimelere dokunulmaz.
+ */
+export function compactText(text: string): string {
+  return text
+    .replace(/[ \t\u00a0]+/g, " ")
+    .replace(/ ?\n ?/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+/**
+ * Önceki turlar: takip sorusu anlaşılsın diye son birkaç tur gider, ama kaynak etiketleri atılır ve uzun cevap
+ * kısaltılır. Her istekte eski cevapların tamamını yeniden göndermek girişi birkaç kat büyütüyordu.
+ */
+export function recentTurns(history: Turn[], n = 3, maxAnswer = 1200): Turn[] {
+  return history.slice(-n).map((t) => {
+    const a = plainText(t.answer);
+    return { question: t.question.trim(), answer: a.length > maxAnswer ? `${a.slice(0, maxAnswer).trimEnd()} …` : a };
+  });
+}
+
 /** Kullanıcı mesajı: kapsam metni sayfa etiketleriyle, ardından soru. */
 export function userMessage(ctx: AiContext, question: string): string {
-  const doc = ctx.pages.map((p) => `<sayfa no="${p.page + 1}">\n${p.text.trim()}\n</sayfa>`).join("\n");
+  const doc = ctx.pages.map((p) => `<sayfa no="${p.page + 1}">\n${compactText(p.text)}\n</sayfa>`).join("\n");
   return `<belge kapsam="${ctx.label}">\n${doc}\n</belge>\n\n${question.trim()}`;
 }
 

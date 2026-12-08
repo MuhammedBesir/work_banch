@@ -1,5 +1,5 @@
 import Anthropic from "@anthropic-ai/sdk";
-import { SYSTEM, promptText, type AskBase, type AskResult } from "./prompt";
+import { SYSTEM, promptText, recentTurns, type AskBase, type AskResult } from "./prompt";
 
 // Kullanıcının kendi Anthropic anahtarıyla, tarayıcıdan doğrudan api.anthropic.com'a. Arada sunucu yok.
 
@@ -11,7 +11,7 @@ export async function ask(o: AskBase, apiKey: string, model: string): Promise<As
   const client = new Anthropic({ apiKey, dangerouslyAllowBrowser: true, maxRetries: 1 });
   const messages: Anthropic.Beta.BetaMessageParam[] = [];
   // Son birkaç tur: takip sorusu anlaşılsın, ama her istek eski kapsamları yeniden göndermesin.
-  for (const t of o.history.slice(-4)) {
+  for (const t of recentTurns(o.history)) {
     messages.push({ role: "user", content: t.question });
     messages.push({ role: "assistant", content: t.answer });
   }

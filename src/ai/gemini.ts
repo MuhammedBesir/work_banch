@@ -1,4 +1,4 @@
-import { SYSTEM, promptText, type AskBase, type AskResult } from "./prompt";
+import { SYSTEM, promptText, recentTurns, type AskBase, type AskResult } from "./prompt";
 
 // Google Gemini (kendi anahtarınla): tarayıcıdan doğrudan generativelanguage.googleapis.com'a, SDK'sız.
 // Anahtar yalnızca istek başlığında (x-goog-api-key) gider; arada sunucu yok.
@@ -6,7 +6,7 @@ import { SYSTEM, promptText, type AskBase, type AskResult } from "./prompt";
 const API = "https://generativelanguage.googleapis.com/v1beta";
 
 export class GeminiError extends Error {
-  constructor(public status: number, public reason: string, message: string) {
+  constructor(public status: number, public reason: string, message: string, public retryAfter = 0) {
     super(message);
   }
 }
@@ -16,14 +16,17 @@ type Part = { text: string } | { inline_data: { mime_type: string; data: string 
 async function fail(res: Response): Promise<never> {
   let reason = "";
   let message = res.statusText;
+  let retryAfter = 0;
   try {
-    const j = (await res.json()) as { error?: { message?: string; status?: string; details?: { reason?: string }[] } };
+    const j = (await res.json()) as { error?: { message?: string; status?: string; details?: { reason?: string; retryDelay?: string }[] } };
     message = j.error?.message ?? message;
     reason = j.error?.details?.find((d) => d.reason)?.reason ?? j.error?.status ?? "";
+    // 429'da Google ne kadar beklenmesi gerektiğini söyler (RetryInfo, ör. "23s").
+    retryAfter = Number(/^([\d.]+)s$/.exec(j.error?.details?.find((d) => d.retryDelay)?.retryDelay ?? "")?.[1] ?? 0);
   } catch {
     /* gövde yok */
   }
-  throw new GeminiError(res.status, reason, message);
+  throw new GeminiError(res.status, reason, message, retryAfter);
 }
 
 /** Yoğunlukta denenecek takma adlar (hesabın model listesi alınamazsa). */
@@ -176,7 +179,7 @@ async function read(res: Response, onText: (t: string) => void): Promise<AskResu
 
 export async function ask(o: AskBase, apiKey: string, model: string): Promise<AskResult> {
   const contents: { role: "user" | "model"; parts: Part[] }[] = [];
-  for (const t of o.history.slice(-4)) {
+  for (const t of recentTurns(o.history)) {
     contents.push({ role: "user", parts: [{ text: t.question }] }, { role: "model", parts: [{ text: t.answer }] });
   }
   contents.push({
@@ -286,7 +289,9 @@ export function friendlyError(err: unknown): { title: string; text: string } {
     if (err.status === 404) return { title: "Model bulunamadı", text: `Ayarlar > AI'dan başka bir Gemini modeli seç ("Anahtarı dene ve modelleri yükle" ile güncel listeyi al).${why}` };
     if (err.status === 429) {
       if (/limit:\s*0\b|free.?tier/i.test(err.message)) return { title: "Bu model ücretsiz katmanda yok", text: `Ayarlar > AI'dan Gemini Flash ya da Flash-Lite seç; ücretsiz katman bu modellere açık.${why}` };
-      return { title: "Gemini sınırı doldu", text: `Ücretsiz katmanın dakikalık ya da günlük sınırı doldu; diğer Flash modelleri de denendi. Bir dakika bekleyip yeniden dene, günlük sınırsa Türkiye saatiyle ~10:00'da yenilenir. İstersen Ayarlar > AI'dan Groq'a geç.${why}` };
+      const per = /per.?day|PerDay/i.test(err.message);
+      const when = err.retryAfter > 0 && !per ? `${Math.ceil(err.retryAfter)} sn sonra yeniden dene.` : per ? "Günlük sınır Türkiye saatiyle ~10:00'da yenilenir." : "Bir dakika bekleyip yeniden dene; günlük sınırsa Türkiye saatiyle ~10:00'da yenilenir.";
+      return { title: per ? "Gemini günlük sınırı doldu" : "Gemini sınırı doldu", text: `Ücretsiz katmanın ${per ? "günlük" : "dakikalık"} sınırı doldu; diğer Flash modelleri de denendi. ${when} İstersen Ayarlar > AI'dan Groq'a geç.${why}` };
     }
     if (err.status === 400) return { title: "İstek kabul edilmedi", text: `Google isteği reddetti.${why}` };
     if (err.status >= 500) {

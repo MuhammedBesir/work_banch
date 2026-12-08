@@ -250,6 +250,7 @@ test("Gemini: düşünme düzeyi reddedilince iner; Markdown işaretleri görün
   await expect(a.locator(".cm-ai__h")).toHaveText("Özet");
   await expect(a).toContainText("Uzun alıntı");
   await expect(a).toContainText("Sağlayıcı cevabı yarıda kesti");
+  await expect(page.locator(".cm-ai__usage").last()).toContainText(/ilk kelime \d+,\d sn · toplam \d+,\d sn/);
   // minimal reddedildi → low; görüntü Sor'a basınca hazırlanıp gitti.
   expect(levels).toEqual(["minimal", "low"]);
   expect(images).toBe(2);
