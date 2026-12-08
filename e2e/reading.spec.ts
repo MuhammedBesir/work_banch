@@ -9,11 +9,14 @@ test.describe("Oku modu", () => {
     await expect(page.locator(".cm-floatwrap:not([hidden])")).toBeVisible();
     await page.keyboard.press("3");
     await expect(page.locator(".cm-hlrect").first()).toBeVisible();
-    await expect(page.locator(".cm-panel .cm-item")).toHaveCount(1);
     await page.keyboard.press("n");
-    await page.locator("textarea.cm-notebox").fill("Sınavda grafik sorulabilir.");
+    await page.locator(".cm-dialog textarea.cm-notebox").fill("Sınavda grafik sorulabilir.");
     await page.keyboard.press("Control+Enter");
-    await expect(page.locator(".cm-item__note").first()).toHaveText(/grafik/);
+    await expect(page.locator(".cm-dialog")).toBeHidden();
+    // Not, vurguya tıklayıp yeniden açınca yerinde.
+    await page.locator(".cm-hlrect").first().click({ force: true });
+    await page.getByRole("button", { name: "Not ekle" }).click();
+    await expect(page.locator(".cm-dialog textarea.cm-notebox")).toHaveValue("Sınavda grafik sorulabilir.");
     expect(errors).toEqual([]);
   });
 
@@ -25,7 +28,7 @@ test.describe("Oku modu", () => {
     await page.reload();
     await expect(page.locator(".cm-drop, .cm-lib__head").first()).toBeVisible();
     await openSample(page);
-    await expect(page.locator(".cm-panel .cm-item")).toHaveCount(1);
+    await expect(page.locator(".cm-hlrect").first()).toBeVisible();
   });
 
   test("arama bütün eşleşmeleri sayar ve sayfada gösterir", async ({ page }) => {

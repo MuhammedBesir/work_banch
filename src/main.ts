@@ -32,11 +32,10 @@ import { QuizSection } from "./quiz/view";
 import { askQuiz, type QuizScope } from "./quiz/dialog";
 import { parseQuiz, QTYPES, QUIZ_SYSTEM, quizMarkdown, quizPrompt, type Quiz, type QuizRequest } from "./quiz/quiz";
 import { COLORS } from "./types";
-import { announce, download, h, isTyping, sha256, uid } from "./util";
+import { announce, download, h, isTyping, kbd, sha256, uid } from "./util";
 import { confirmDialog } from "./ui/dialog";
 import { AiPanel, type Scope } from "./ui/ai";
 import { askPassword, BIG_BYTES, BIG_PAGES, confirmBigFile, openAiSetup, openExport, openSettings, openShortcuts } from "./ui/dialogs";
-import { markBox } from "./write/geometry";
 import { renderMarks } from "./write/layer";
 import { richPlain, toggleCheck } from "./write/rich";
 import { WriteMode } from "./write/writeMode";
@@ -45,7 +44,7 @@ import { freshSchedule, parseSuggestions } from "./review/srs";
 import { FloatBar } from "./ui/float";
 import { Home, type RecentRow } from "./ui/home";
 import { openMenu, type MenuItem } from "./ui/menu";
-import { Panel } from "./ui/panel";
+import { columnResizer } from "./ui/resize";
 import { Rail } from "./ui/rail";
 import { Search } from "./ui/search";
 import { toast } from "./ui/toast";
@@ -77,13 +76,11 @@ interface Reader {
   band: HTMLElement;
   stage: HTMLElement;
   viewer: Viewer;
-  panel: Panel;
   rail: Rail;
   float: FloatBar;
   search: Search;
   pageInput: HTMLInputElement;
   zoomLabel: HTMLElement;
-  panelBtn: HTMLButtonElement;
   railBtn: HTMLButtonElement;
   modeSeg: HTMLElement;
   pageFlag: HTMLElement;
@@ -91,7 +88,6 @@ interface Reader {
   write: WriteMode;
   ai: AiPanel;
   aiBtn: HTMLButtonElement;
-  rtabs: HTMLElement;
   outline: OutlineItem[];
   mode: Mode;
   recorder: Recorder;
@@ -114,7 +110,8 @@ let lastColor: Color = 1;
 let deleted: Highlight[][] = [];
 let closeDeleteToast: (() => void) | null = null;
 let railOpen = true;
-let panelOpen = true;
+/** Sağ sütun (AI) açık mı. */
+let panelOpen = false;
 let focusMode = false;
 let persistAsked = false;
 let marks: Mark[] = [];
@@ -144,7 +141,6 @@ let quizzes: Quiz[] = [];
 let quizView: QuizSection | null = null;
 let lastQuiz: QuizRequest | undefined;
 let recId: string | null = null;
-let rightTab: "marks" | "ai" = "marks";
 /** Son metin seçimi: AI'nın "Seçim" kapsamı için (Sor düğmesine basınca seçim kaybolsa da kalır). */
 let lastSelection: SelectionPart[] | null = null;
 
@@ -163,7 +159,6 @@ function applySettings(): void {
   setErrorLog(settings.errorLog);
   if (reader) {
     reader.body.style.setProperty("--panel-width", `${settings.panelWidth}px`);
-    reader.panel.setData(highlights, settings.names, marks);
     updateAiUi();
     quizView?.render(quizzes);
   }
@@ -272,53 +267,30 @@ function updateAiUi(): void {
   if (!reader) return;
   const on = aiOn();
   reader.aiBtn.hidden = !on;
-  reader.rtabs.hidden = !on;
-  if (!on && rightTab === "ai") showRightTab("marks");
-  if (on && rightTab === "ai") reader.ai.refresh();
+  reader.root.querySelector<HTMLElement>('.cm-mnav [data-nav="ai"]')?.toggleAttribute("hidden", !on);
+  if (!on && panelOpen) closeAi();
+  if (on && panelOpen) reader.ai.refresh();
 }
 
-function showRightTab(tab: "marks" | "ai"): void {
-  if (!reader) return;
-  rightTab = tab;
-  if (tab !== "ai" && reader.ai.isFull) reader.ai.setFull(false);
-  reader.panel.el.hidden = tab !== "marks";
-  reader.ai.el.hidden = tab !== "ai";
-  reader.rtabs.querySelectorAll<HTMLButtonElement>(".cm-tab").forEach((b) => {
-    const on = b.dataset.tab === tab;
-    b.classList.toggle("is-on", on);
-    b.setAttribute("aria-selected", String(on));
-  });
-  reader.aiBtn.classList.toggle("is-on", tab === "ai" && panelOpen);
-  reader.aiBtn.setAttribute("aria-pressed", String(tab === "ai" && panelOpen));
-  if (tab === "ai") reader.ai.refresh();
-}
-
-/** AI açılırken panel kapalıydıysa AI kapanınca panel de kapanır; açıktıysa İşaretler'e dönülür. */
-let aiOpenedPanel = false;
-
+/** Sağ sütunda yalnızca AI var: açmak sütunu açar, kapatmak kapatır. */
 function openAi(): void {
   if (!reader) return;
-  if (rightTab !== "ai") aiOpenedPanel = !panelOpen;
-  if (!panelOpen) togglePanel(true);
   if (focusMode) setFocus(false);
-  showRightTab("ai");
+  togglePanel(true);
+  reader.ai.refresh();
 }
 
-/** AI'yı kapat: yalnız AI kapanır, İşaretler paneli önceki haline döner. */
 function closeAi(): void {
-  if (!reader || rightTab !== "ai") return;
+  if (!reader) return;
   if (reader.ai.isFull) reader.ai.setFull(false);
-  const hidePanel = aiOpenedPanel || !panelOpen;
-  aiOpenedPanel = false;
-  showRightTab("marks");
-  if (hidePanel) togglePanel(false);
+  togglePanel(false);
   reader.stage.focus({ preventScroll: true });
 }
 
-/** Ctrl J: AI sekmesini aç/kapat. */
+/** Ctrl J: AI'yı aç/kapat. */
 function toggleAi(): void {
   if (!reader || !aiOn()) return;
-  if (panelOpen && rightTab === "ai") {
+  if (panelOpen) {
     closeAi();
     return;
   }
@@ -768,17 +740,9 @@ function refreshHighlights(pages?: number[]): void {
   indexHighlights();
   if (pages) pages.forEach((p) => reader!.viewer.drawHighlights(p));
   else reader.viewer.redrawAllHighlights();
-  reader.panel.setData(highlights, settings.names, marks);
-  updatePanelCount();
   const dots = new Map<number, Set<Color>>();
   for (const [p, list] of byPage) dots.set(p, new Set(list.map((x) => x.color)));
   reader.rail.setMarks(dots);
-}
-
-function updatePanelCount(): void {
-  if (!reader) return;
-  const n = highlights.length + marks.filter((m) => !((m.kind === "text" || m.kind === "sticky") && !m.text.trim())).length;
-  reader.panelBtn.querySelector(".cm-num")!.textContent = num(n);
 }
 
 // ---------- Yaz modu işaretleri ----------
@@ -815,8 +779,6 @@ function refreshMarks(pages?: number[]): void {
   const list = pages ?? [...Array(reader.viewer.pageCount).keys()];
   list.forEach(drawMarks);
   reader.rail.setDrawings(marksByPage);
-  reader.panel.setData(highlights, settings.names, marks);
-  updatePanelCount();
 }
 
 /** Kayıt sürerken eklenen işaret kaydın o anına bağlanır. */
@@ -848,13 +810,6 @@ function removeMark(id: string): void {
 }
 
 /** Panelden silinen işaret: vurgu silme gibi 6 sn geri alınabilir. */
-function removeMarkWithUndo(id: string): void {
-  const m = marks.find((x) => x.id === id);
-  if (!m) return;
-  removeMark(id);
-  toast("İşaret silindi", { label: "Geri al", run: () => addMark(m) });
-}
-
 async function reloadHighlights(): Promise<void> {
   if (!reader) return;
   highlights = await db.highlightsFor(reader.file.rec.hash);
@@ -910,9 +865,8 @@ async function openReader(file: OpenDoc): Promise<void> {
   hwPages = new Map(Object.entries(savedHw).map(([k, v]) => [Number(k), v]));
   indexHighlights();
   indexMarks();
-  rightTab = "marks";
   railOpen = settings.railOpen && !isNarrow();
-  panelOpen = settings.panelOpen && !isNarrow();
+  panelOpen = false;
 
   const ghost = (label: string | Node, attrs: Record<string, string | EventListener> = {}, ...rest: Node[]) =>
     h("button", { class: "cm-btn cm-btn--ghost cm-btn--sm", ...attrs }, label, ...rest);
@@ -978,12 +932,6 @@ async function openReader(file: OpenDoc): Promise<void> {
   // Üst çubuk: sık kullanılan düğmeler simge; ad ve kısayol ipucunda ve ekran okuyucuda.
   const iconBtn = (name: string, label: string, attrs: Record<string, string | EventListener> = {}) =>
     h("button", { class: "cm-btn cm-btn--ghost cm-btn--sm cm-btn--icon", "aria-label": label, title: label, ...attrs }, icon(name));
-  const panelBtn = ghost(icon("panel"), { class: "cm-btn cm-btn--ghost cm-btn--sm cm-btn--count", title: "İşaretler paneli ( ] )", "aria-label": "İşaretler", "aria-pressed": String(panelOpen), onclick: () => {
-    if (panelOpen && rightTab !== "marks") {
-      aiOpenedPanel = false;
-      showRightTab("marks");
-    } else togglePanel();
-  } }, h("span", { class: "cm-num", text: num(highlights.length) }));
   // Dışa aktar menüsü: Markdown notları, vurgulu PDF ve Tekrar modu girişi.
   const exportBtn = h("button", { class: "cm-btn cm-btn--sm cm-btn--withicon", "aria-haspopup": "menu", "aria-label": "Dışa aktar", title: "Dışa aktar" }, icon("export"), h("span", { class: "is-wide", text: "Dışa aktar" }));
   exportBtn.addEventListener("click", () => openMenu(exportBtn, [
@@ -1043,7 +991,6 @@ async function openReader(file: OpenDoc): Promise<void> {
         exportBtn,
         recBtn,
         moreBtn,
-        panelBtn,
       ),
     ),
   );
@@ -1080,32 +1027,11 @@ async function openReader(file: OpenDoc): Promise<void> {
     zoomChange: () => updateZoomLabel(),
   });
 
-  const panel = new Panel(settings.names, {
-    jump: (hl) => {
-      viewer.reveal(hl.page, hl.rects[0], hl.id);
-      if (isNarrow()) togglePanel(false);
-    },
-    saveNote: (id, note) => void saveNote(id, note),
-    remove: (id) => removeHighlight(id),
-    playRec: (rec) => playRecording(rec.id, rec.t - 2000),
-    jumpMark: (m) => {
-      viewer.reveal(m.page, markBox(m));
-      if (isNarrow()) togglePanel(false);
-    },
-    editMark: (m) => {
-      void setMode("write").then(() => {
-        reader?.write.setTool("select");
-        viewer.reveal(m.page, markBox(m));
-        setTimeout(() => reader?.write.edit(m.id), 280);
-      });
-    },
-    removeMark: (id) => removeMarkWithUndo(id),
-    resize: (w) => {
-      settings.panelWidth = w;
-      reader?.body.style.setProperty("--panel-width", `${w}px`);
-      clearTimeout(resizeSave);
-      resizeSave = window.setTimeout(() => void db.saveSettings(settings), 300);
-    },
+  const resizeHandle = columnResizer((w) => {
+    settings.panelWidth = w;
+    reader?.body.style.setProperty("--panel-width", `${w}px`);
+    clearTimeout(resizeSave);
+    resizeSave = window.setTimeout(() => void db.saveSettings(settings), 300);
   });
 
   const rail = new Rail(file.doc, {
@@ -1180,17 +1106,8 @@ async function openReader(file: OpenDoc): Promise<void> {
     suggestCards: (text) => suggestCards(text),
     colorName: (c) => settings.names[c],
   });
-  ai.el.hidden = true;
-  const tab = (id: "marks" | "ai", label: string) =>
-    h("button", { class: `cm-tab${id === "marks" ? " is-on" : ""}`, role: "tab", "data-tab": id, "aria-selected": String(id === "marks"), onclick: () => {
-      // Sekmeyle elle geçince panel açık kalsın.
-      aiOpenedPanel = false;
-      showRightTab(id);
-    } }, label);
-  const rtabs = h("div", { class: "cm-tabs cm-rtabs", role: "tablist", hidden: true }, tab("marks", "İşaretler"), tab("ai", "AI"));
-  const right = h("div", { class: "cm-right" }, rtabs, panel.el, ai.el);
-  // Genişlik tutamacı sağ sütunda: İşaretler ve AI sekmesinde de çalışır.
-  right.prepend(panel.resizeEl);
+  // Sağ sütun yalnızca AI: sol kenarındaki tutamaçla genişler.
+  const right = h("div", { class: "cm-right" }, resizeHandle, ai.el);
 
   const body = h("div", { class: "cm-body" }, rail.el, stageWrap, right);
   // Mobil: yüzen çubuk ve kalabalık üst bar yerine alta sabit gezinme.
@@ -1198,7 +1115,7 @@ async function openReader(file: OpenDoc): Promise<void> {
   navMore.addEventListener("click", () => fileMenu(navMore, true));
   const mnav = h("nav", { class: "cm-mnav", "aria-label": "Gezinme" },
     h("button", { class: "cm-btn cm-btn--ghost", "data-nav": "rail", onclick: () => toggleRail() }, icon("pages"), h("span", { text: "Sayfalar" })),
-    h("button", { class: "cm-btn cm-btn--ghost", "data-nav": "panel", onclick: () => togglePanel() }, icon("panel"), h("span", { text: "İşaretler" })),
+    h("button", { class: "cm-btn cm-btn--ghost", "data-nav": "ai", hidden: !aiOn(), onclick: () => toggleAi() }, icon("sparkle"), h("span", { text: "AI" })),
     h("button", { class: "cm-btn cm-btn--ghost", onclick: () => search.open() }, icon("search"), h("span", { text: "Ara" })),
     navMore,
   );
@@ -1207,9 +1124,9 @@ async function openReader(file: OpenDoc): Promise<void> {
   document.title = `${file.rec.name} — Defter`;
 
   reader = {
-    file, root, body, band, stage, viewer, panel, rail, float, search, pageInput, zoomLabel,
-    panelBtn, railBtn, modeSeg, pageFlag, editor: null,
-    write, ai, aiBtn, rtabs, outline: [], mode: "read", recorder, audio,
+    file, root, body, band, stage, viewer, rail, float, search, pageInput, zoomLabel,
+    railBtn, modeSeg, pageFlag, editor: null,
+    write, ai, aiBtn, outline: [], mode: "read", recorder, audio,
   };
   renderModeSeg("read");
   applySettings();
@@ -1312,8 +1229,7 @@ function onPageChange(i: number): void {
   if (!reader) return;
   if (document.activeElement !== reader.pageInput) reader.pageInput.value = String(i + 1);
   reader.rail.setCurrent(i);
-  reader.panel.pageChanged(i);
-  if (rightTab === "ai" && aiOn()) reader.ai.pageChanged();
+  if (panelOpen && aiOn()) reader.ai.pageChanged();
   reader.file.rec.lastPage = i;
   scheduleAutoOcr(i);
   clearTimeout(lastPageSave);
@@ -1712,8 +1628,7 @@ function handwritingDialog(list: Mark[], page: number, mode: "text" | "math"): v
 }
 
 function applyHandwriting(): void {
-  if (!reader) return;
-  reader.panel.setHandwriting(new Map([...hwPages].map(([p, v]) => [p, v.text])));
+  /* Tanınan el yazısı metin katmanına eklenir; arama ve AI kapsamı oradan görür. */
 }
 
 /**
@@ -1802,7 +1717,7 @@ function showScannedBand(): void {
 
 function updateLayout(): void {
   if (!reader) return;
-  const { body, root, railBtn, panelBtn } = reader;
+  const { body, root, railBtn, aiBtn } = reader;
   const narrow = isNarrow();
   body.classList.toggle("no-rail", !railOpen && !narrow);
   body.classList.toggle("is-drawer-rail", railOpen && narrow);
@@ -1810,10 +1725,10 @@ function updateLayout(): void {
   root.classList.toggle("is-focus", focusMode);
   railBtn.classList.toggle("is-on", railOpen);
   railBtn.setAttribute("aria-pressed", String(railOpen));
-  panelBtn.classList.toggle("is-on", panelOpen);
-  panelBtn.setAttribute("aria-pressed", String(panelOpen));
+  aiBtn.classList.toggle("is-on", panelOpen);
+  aiBtn.setAttribute("aria-pressed", String(panelOpen));
   root.querySelector('.cm-mnav [data-nav="rail"]')?.classList.toggle("is-on", railOpen);
-  root.querySelector('.cm-mnav [data-nav="panel"]')?.classList.toggle("is-on", panelOpen);
+  root.querySelector('.cm-mnav [data-nav="ai"]')?.classList.toggle("is-on", panelOpen);
 }
 
 function toggleRail(on = !railOpen): void {
@@ -1824,7 +1739,6 @@ function toggleRail(on = !railOpen): void {
 
 function togglePanel(on = !panelOpen): void {
   panelOpen = on;
-  if (!isNarrow()) void changeSettings({ ...settings, panelOpen: on });
   updateLayout();
 }
 
@@ -2069,7 +1983,7 @@ function onSelection(parts: SelectionPart[]): void {
   lastSelection = parts;
   activeId = null;
   showFloatFor(parts[0].page, parts[0].rects, "new");
-  if (rightTab === "ai" && aiOn()) reader.ai.selectionChanged();
+  if (panelOpen && aiOn()) reader.ai.selectionChanged();
 }
 
 function showFloatFor(page: number, rects: Highlight["rects"], mode: "new" | "applied", color?: Color): void {
@@ -2097,7 +2011,6 @@ function onHighlightClick(id: string): void {
   if (!hl || !reader) return;
   pending = null;
   activeId = id;
-  reader.panel.select(id);
   showFloatFor(hl.page, hl.rects, "applied", hl.color);
 }
 
@@ -2116,7 +2029,6 @@ function createFromPending(color: Color): Highlight[] {
   pending = null;
   window.getSelection()?.removeAllRanges();
   lastColor = color;
-  reader.panel.markNew(created[0].id);
   refreshHighlights(created.map((c) => c.page));
   announce(`${settings.names[color]} olarak vurgulandı, sayfa ${created[0].page + 1}`);
   void db.putHighlights(created);
@@ -2159,9 +2071,28 @@ async function noteFromFloat(): Promise<void> {
   if (pending) id = createFromPending(lastColor)[0]?.id ?? null;
   if (!id) return;
   hideFloat();
-  if (focusMode) setFocus(false);
-  if (!panelOpen) togglePanel(true);
-  reader.panel.editNote(id);
+  editNoteDialog(id);
+}
+
+/** Vurgunun notu: küçük pencerede yazılır; boş bırakılırsa not silinir. */
+function editNoteDialog(id: string): void {
+  const hl = highlights.find((x) => x.id === id);
+  if (!hl) return;
+  // Pencere tuşları belge düzeyinde yakalar; Ctrl Enter da orada dinlenir.
+  const onKey = (e: KeyboardEvent) => {
+    if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) (e.preventDefault(), save());
+  };
+  const d = openDialog({ title: hl.note.trim() ? "Not" : "Not ekle", width: 440, onClose: () => document.removeEventListener("keydown", onKey, true) });
+  document.addEventListener("keydown", onKey, true);
+  const box = h("textarea", { class: "cm-notebox", rows: 5, "aria-label": "Not", placeholder: "Notunu yaz…", autofocus: true });
+  box.value = hl.note;
+  const save = () => {
+    void saveNote(id, box.value.trim());
+    d.close();
+    announce(box.value.trim() ? "Not kaydedildi" : "Not silindi");
+  };
+  d.body.append(h("blockquote", { class: "cm-notequote", text: hl.text.length > 180 ? `${hl.text.slice(0, 180)}…` : hl.text }), box);
+  d.foot.append(h("button", { class: "cm-btn", onclick: () => d.close() }, "Vazgeç"), h("button", { class: "cm-btn cm-btn--primary", onclick: save }, "Kaydet ", kbd("Ctrl Enter")));
 }
 
 function copySelection(): void {
@@ -2815,9 +2746,6 @@ document.addEventListener("keydown", (e) => {
     case "[":
       toggleRail();
       break;
-    case "]":
-      togglePanel();
-      break;
     case "b": case "B":
       toggleBookmark();
       break;
@@ -2897,7 +2825,7 @@ window.addEventListener("beforeunload", (e) => {
 matchMedia("(max-width: 1100px)").addEventListener("change", (e) => {
   if (reader) {
     railOpen = e.matches ? false : settings.railOpen;
-    panelOpen = e.matches ? false : settings.panelOpen;
+    if (e.matches) panelOpen = false;
   }
   updateLayout();
 });

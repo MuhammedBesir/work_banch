@@ -111,7 +111,8 @@ button.cm-bar__file { display: block; min-height: 22px; line-height: 18px; paddi
 /* ---------- sağ panel: İşaretler ve AI sekmeleri ---------- */
 .cm-right { display: flex; flex-direction: column; min-height: 0; min-width: 0; overflow: hidden; position: relative; background: var(--surface); border-left: 0.5px solid var(--line); }
 .cm-right > .cm-panel { flex: 1; min-height: 0; border-left: 0; }
-.cm-rtabs { flex: none; }
+.cm-notequote { margin: 0 0 10px; padding: 6px 10px; border-left: 3px solid var(--line-strong); color: var(--ink-muted); font-size: 13px; line-height: 18px; }
+.cm-dialog .cm-notebox { width: 100%; box-sizing: border-box; resize: vertical; }
 .cm-panel { position: relative; }
 .cm-panel__resize { position: absolute; left: 0; top: 0; bottom: 0; width: 6px; cursor: col-resize; z-index: 3; }
 .cm-panel__resize:hover, .cm-panel__resize.is-drag { background: var(--line-strong); }
@@ -746,10 +747,10 @@ label.cm-field { cursor: pointer; }
 }
 
 /* ---------- Sekmeler: bölümlü düğme (segmented) ---------- */
-.cm-rail__tabs, .cm-rtabs { margin: 8px; padding: 2px; gap: 2px; border: 0; border-radius: 9px; background: var(--fill); display: flex; }
-.cm-rail__tabs .cm-tab, .cm-rtabs .cm-tab { flex: 1; margin: 0; padding: 5px 6px; border: 0; border-radius: 7px; font-size: 12px; line-height: 16px; text-align: center; color: var(--ink-muted); transition: background-color 120ms, color 120ms; }
-.cm-rail__tabs .cm-tab:hover, .cm-rtabs .cm-tab:hover { color: var(--ink); }
-.cm-rail__tabs .cm-tab.is-on, .cm-rtabs .cm-tab.is-on { background: var(--seg-on); color: var(--ink); font-weight: 600; box-shadow: 0 1px 3px rgba(0, 0, 0, .12), 0 0 0 0.5px rgba(0, 0, 0, .04); border-bottom: 0; }
+.cm-rail__tabs { margin: 8px; padding: 2px; gap: 2px; border: 0; border-radius: 9px; background: var(--fill); display: flex; }
+.cm-rail__tabs .cm-tab { flex: 1; margin: 0; padding: 5px 6px; border: 0; border-radius: 7px; font-size: 12px; line-height: 16px; text-align: center; color: var(--ink-muted); transition: background-color 120ms, color 120ms; }
+.cm-rail__tabs .cm-tab:hover { color: var(--ink); }
+.cm-rail__tabs .cm-tab.is-on { background: var(--seg-on); color: var(--ink); font-weight: 600; box-shadow: 0 1px 3px rgba(0, 0, 0, .12), 0 0 0 0.5px rgba(0, 0, 0, .04); border-bottom: 0; }
 .cm-rail__tabs .cm-tab { font-size: 11px; padding: 5px 2px; }
 
 /* Seçim çubuğu (float): telefonda yalnız simgeler */
