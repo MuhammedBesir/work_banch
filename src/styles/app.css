@@ -192,7 +192,6 @@ button.cm-bar__file { display: block; min-height: 22px; line-height: 18px; paddi
 .cm-ai__a li { margin-bottom: 4px; }
 .cm-ai__a .cm-ai__h { font-weight: 600; margin-top: 4px; }
 .cm-ai__a code { font: 13px/1.4 var(--font-mono, ui-monospace, monospace); background: var(--fill, rgba(127,127,127,.12)); padding: 1px 4px; border-radius: 4px; }
-.cm-ai__nosrc { color: var(--ink-muted); }
 .cm-ai__preview { width: 100%; resize: vertical; border: 1px solid var(--control-border); border-radius: var(--radius-md); padding: 8px 10px; background: var(--surface-raised); color: var(--ink); font: 400 12px/18px var(--font-mono); }
 .cm-ai__err { color: var(--danger); }
 .cm-ai__sent .cm-linkbtn { font-size: 12px; min-height: 0; text-decoration: underline; }
@@ -599,9 +598,8 @@ label.cm-field { cursor: pointer; }
 .cm-ai__suggest .cm-num { color: var(--ink-muted); font-size: 11px; }
 /* Mesajlar */
 .cm-ai__turn { gap: 10px; }
-.cm-ai__turn > div:first-child { align-items: flex-end; gap: 4px; }
-.cm-ai__ctx { display: flex; align-items: center; gap: 6px; margin: 0; font: 500 11px/14px var(--font-sans); color: var(--ink-muted); }
-.cm-ai__ctx .cm-ai__thumb, .cm-ai__thumb { width: 44px; height: 32px; max-width: none; max-height: none; object-fit: cover; object-position: top; margin: 0; border-radius: 4px; }
+.cm-ai__qrow { display: flex; justify-content: flex-end; align-items: flex-end; gap: 6px; }
+.cm-ai__thumb { width: 44px; height: 32px; max-width: none; max-height: none; object-fit: cover; object-position: top; margin: 0; border-radius: 4px; }
 .cm-ai__q { max-width: 88%; border: 0; border-radius: 16px 16px 4px 16px; background: var(--accent); color: var(--on-accent); padding: 8px 14px; font: 400 14px/20px var(--font-sans); white-space: pre-wrap; }
 .cm-ai__a { font-size: 15px; line-height: 23px; }
 .cm-ai__thinking { display: flex; gap: 5px; margin: 4px 0 !important; }
@@ -640,7 +638,13 @@ label.cm-field { cursor: pointer; }
 .cm-ai__act:disabled { opacity: .4; cursor: default; }
 .cm-ai__act .cm-icon { width: 15px; height: 15px; }
 .cm-ai__usage { font-size: 11px; }
-.cm-ai__warn { text-align: center; font-size: 11px !important; }
+/* Cevap altı: araçlar solda, süre sağda; yalnızca son cevapta ya da üstüne gelince görünür. */
+.cm-ai__foot { display: flex; align-items: center; gap: 8px; min-height: 28px; margin-top: -4px; transition: opacity .15s; }
+.cm-ai__foot .cm-ai__acts { margin: 0; }
+.cm-ai__meta { margin-left: auto; font-size: 11px; color: var(--ink-muted); white-space: nowrap; }
+.cm-ai__turn:not(:last-child) .cm-ai__foot { opacity: 0; }
+.cm-ai__turn:hover .cm-ai__foot, .cm-ai__turn:focus-within .cm-ai__foot { opacity: 1; }
+@media (hover: none) { .cm-ai__turn:not(:last-child) .cm-ai__foot { opacity: 1; } }
 /* Dar sütunda cevap düğmelerinin adları gizlenir (simge + ipucu); sütun genişleyince görünür. */
 .cm-ai { container-type: inline-size; }
 .cm-ai__act span { display: none; }

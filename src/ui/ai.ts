@@ -117,8 +117,10 @@ export class AiPanel {
       this.spentEl,
       h("div", { class: "cm-ai__tools" },
         iconBtn("bolt", "Hızlı istekler", () => this.quickMenu()),
-        iconBtn("download", "Sohbeti dışa aktar (.md)", () => (this.history.length ? this.actions.exportChat(this.history) : toast("Dışa aktaracak sohbet yok."))),
-        iconBtn("trash", "Sohbeti temizle", () => this.clear()),
+        iconBtn("more", "Sohbet", () => openMenu(head.querySelector<HTMLElement>("[aria-label='Sohbet']")!, [
+          { label: "Sohbeti dışa aktar (.md)", run: () => (this.history.length ? this.actions.exportChat(this.history) : toast("Dışa aktaracak sohbet yok.")) },
+          { label: "Sohbeti temizle", run: () => this.clear() },
+        ])),
         this.fullBtn,
         ...(this.actions.close ? [h("button", { class: "cm-ai__iconbtn cm-ai__close", "aria-label": "AI'yı kapat", title: "AI'yı kapat (Ctrl J)", onclick: () => this.actions.close!() }, icon("close"))] : []),
       ),
@@ -160,7 +162,6 @@ export class AiPanel {
         this.history = turns;
         this.list.replaceChildren();
         for (const t of turns) this.renderTurn(t);
-        this.appendWarning();
       });
     }
   }
@@ -181,36 +182,31 @@ export class AiPanel {
   }
 
   private renderTurn(t: SavedTurn): void {
-    const turn = h("div", { class: "cm-ai__turn" },
-      h("div", { style: "display:flex;flex-direction:column" },
-        h("div", { class: "cm-ai__ctx", style: "align-self:flex-end", text: `${t.label} · ${num(t.chars)} karakter gönderildi` }),
-        h("div", { class: "cm-ai__q", text: t.question }),
-      ),
-    );
+    const turn = h("div", { class: "cm-ai__turn" }, this.question(t.question, `${t.label} · ${num(t.chars)} karakter`));
     const answer = h("div", { class: "cm-ai__a" });
     this.renderAnswer(answer, t.answer, true);
-    turn.append(answer, this.usageLine(t.model, t.usage), this.answerActions(t.answer, t.question, "page"));
+    turn.append(answer, h("div", { class: "cm-ai__foot" }, this.answerActions(t.answer, t.question, "page"), this.meta(t.model, t.usage)));
     this.list.append(turn);
   }
 
-  /** Her cevabın altında: kaç token, yaklaşık ne kadar (fiyatı bilinen modellerde). */
-  private usageLine(model: string, u?: Usage, time?: { first: number | null; total: number }): HTMLElement {
-    const parts: string[] = [];
-    // Süre: yavaşlık modelden mi (ilk kelime geç) yoksa uzun cevaptan mı (toplam uzun) anlaşılsın.
-    const sec = (ms: number) => `${(ms / 1000).toFixed(1).replace(".", ",")} sn`;
-    if (time) parts.push(time.first !== null ? `ilk kelime ${sec(time.first)} · toplam ${sec(time.total)}` : `toplam ${sec(time.total)}`);
-    if (u) {
-      const cost = estimateCost(model, u);
-      parts.push(`${num(u.input)} giriş + ${num(u.output)} çıkış token${cost !== null ? ` · yaklaşık ${formatCost(cost)}` : ""}`);
-    }
-    if (!parts.length) return h("span");
-    return h("div", { class: "cm-ai__usage cm-num", title: "İlk kelime: soruyu gönderdikten sonra cevabın ilk parçasının geldiği an" }, parts.join(" · "));
+  /** Soru balonu; kapsam (ve alan görüntüsü) yalnızca ipucunda, ekranı kalabalıklaştırmasın. */
+  private question(text: string, sent: string, thumb?: string): HTMLElement {
+    return h("div", { class: "cm-ai__qrow" },
+      thumb ? h("img", { class: "cm-ai__thumb", src: thumb, alt: "Gönderilen görüntü" }) : null,
+      h("div", { class: "cm-ai__q", title: `Gönderilen: ${sent}`, text: text }),
+    );
   }
 
-  private appendWarning(): void {
-    const warn = this.list.querySelector(".cm-ai__warn")
-      ?? h("p", { class: "cm-muted cm-ai__warn", style: "margin:0;font-size:12px;line-height:16px", text: "AI yanılabilir. Sadece kaynak gösterdiği yerlere güven; kaynağı olmayan (soluk) cümleyi kontrol et." });
-    this.list.append(warn);
+  /** Cevabın altında sağda küçük not: süre (ve fiyatı bilinen modelde ücret); ayrıntı ipucunda. */
+  private meta(model: string, u?: Usage, time?: { first: number | null; total: number }): HTMLElement {
+    const sec = (ms: number) => `${(ms / 1000).toFixed(1).replace(".", ",")} sn`;
+    const cost = u ? estimateCost(model, u) : null;
+    const shown = [time ? sec(time.total) : "", cost !== null ? formatCost(cost) : ""].filter(Boolean).join(" · ");
+    const detail = [
+      time ? (time.first !== null ? `ilk kelime ${sec(time.first)} · toplam ${sec(time.total)}` : `toplam ${sec(time.total)}`) : "",
+      u ? `${num(u.input)} giriş + ${num(u.output)} çıkış token` : "",
+    ].filter(Boolean).join(" · ");
+    return h("span", { class: "cm-ai__meta cm-num", title: detail }, shown);
   }
 
   /** Alan seçildi: kapsam Alan olur, imleç girişte. */
@@ -306,7 +302,7 @@ export class AiPanel {
       h("div", { class: "cm-ai__empty" },
         h("div", { class: "cm-ai__emptyicon", "aria-hidden": "true" }, icon("sparkle")),
         h("p", { class: "cm-ai__emptytitle", text: "Bu belge hakkında sor" }),
-        h("p", { class: "cm-muted", text: "Cevaplar sayfa etiketiyle gelir; etikete gelince dayandığı yer sayfada gösterilir." }),
+        h("p", { class: "cm-muted", text: "Cevaplar sayfa etiketiyle gelir; etikete tıklayıp kaynağı kontrol et, AI yanılabilir." }),
         this.quick,
         h("p", { class: "cm-ai__hint" }, kbd("Shift A"), " alan seç · ", kbd("A"), " seçimi sor · ", kbd("Ctrl J"), " paneli aç"),
       ),
@@ -404,13 +400,7 @@ export class AiPanel {
     if (this.list.querySelector(".cm-ai__turn") === null) this.list.replaceChildren();
 
     const turn = h("div", { class: "cm-ai__turn" },
-      h("div", { style: "display:flex;flex-direction:column" },
-        h("div", { class: "cm-ai__ctx" },
-          ctx.image ? h("img", { class: "cm-ai__thumb", src: ctx.image.thumb, alt: "Gönderilen görüntü" }) : null,
-          h("span", { text: `${ctx.label} · ${num(contextChars(ctx))} karakter${ctx.image ? " + görüntü" : ""}` })),
-        h("div", { class: "cm-ai__q", text: question }),
-      ),
-    );
+      this.question(question, `${ctx.label} · ${num(contextChars(ctx))} karakter${ctx.image || ctx.imageLater ? " + görüntü" : ""}`, scope === "area" ? ctx.image?.thumb : undefined));
     const answer = h("div", { class: "cm-ai__a" }, h("p", { class: "cm-ai__thinking", "aria-label": "Düşünüyor" }, h("i"), h("i"), h("i")));
     turn.append(answer);
     this.list.append(turn);
@@ -465,7 +455,7 @@ export class AiPanel {
           this.spent += estimateCost(model, res.usage) ?? 0;
           this.spentEl.textContent = this.spent ? formatCost(this.spent) : "";
         }
-        turn.append(this.usageLine(model, res.usage, { first, total: performance.now() - t0 }), this.answerActions(res.text, question, scope));
+        turn.append(h("div", { class: "cm-ai__foot" }, this.answerActions(res.text, question, scope), this.meta(model, res.usage, { first, total: performance.now() - t0 })));
         if (question === CARD_PROMPT) {
           const n = this.actions.suggestCards(res.text);
           if (!n) answer.append(h("p", { class: "cm-muted", text: "Cevapta kart biçimi bulunamadı; yeniden üretmeyi dene." }));
@@ -478,14 +468,13 @@ export class AiPanel {
       clearTimeout(frame);
       if (text) this.renderAnswer(answer, text, true);
       this.renderError(answer, await client.friendlyError(s, err), !!text);
-      if (text) turn.append(this.answerActions(text, question, scope));
+      if (text) turn.append(h("div", { class: "cm-ai__foot" }, this.answerActions(text, question, scope)));
     } finally {
       this.abort = null;
       this.sendBtn.replaceChildren(icon("send"));
       this.sendBtn.setAttribute("aria-label", "Sor (Enter)");
       this.sendBtn.title = "Sor (Enter)";
       this.sendBtn.classList.remove("is-stop");
-      this.appendWarning();
     }
   }
 
@@ -515,7 +504,7 @@ export class AiPanel {
         const bullet = !heading && /^\s*[-•*+]\s+/.test(line);
         const p = bullet ? h("li") : h("p", heading ? { class: "cm-ai__h" } : {});
         for (const s of segment(line.replace(/^\s*(?:#{1,6}|[-•*+])\s+/, ""))) {
-          const span = h("span", { class: final && !s.cites.length ? "cm-ai__nosrc" : "" }, s.text);
+          const span = h("span", {}, s.text);
           for (const c of s.cites) span.append(" ", this.citeChip(c));
           p.append(span, " ");
         }
