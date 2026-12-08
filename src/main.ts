@@ -2494,7 +2494,7 @@ async function pickArea(): Promise<void> {
 }
 
 /** Kapsamın metni. Dosyanın tamamı asla kendiliğinden gönderilmez; uzun kapsam kırpılmaz, söylenir. */
-async function aiContext(scope: Scope, withImage = false): Promise<AiContext | { error: string }> {
+async function aiContext(scope: Scope, withImage: boolean | "later" = false): Promise<AiContext | { error: string }> {
   if (!reader) return { error: "Açık dosya yok." };
   const cur = reader.viewer.current;
   const hlPages = (list: Highlight[], label: string, withWriting = false): AiContext | { error: string } => {
@@ -2532,9 +2532,11 @@ async function aiContext(scope: Scope, withImage = false): Promise<AiContext | {
     case "page": {
       const text = await textOf(cur);
       // Görüntü de gidiyorsa metni olmayan (taranmış, şekilli) sayfa da sorulabilir.
-      const image = withImage && visionReady(settings.ai) ? await pageImage(cur, [0, 0, 1, 1], 1400) : undefined;
-      if (!text.trim() && !image) return { error: "Bu sayfada seçilebilir metin yok (taranmış olabilir). Alan seç ile sor ya da Dosya menüsünden Metni tanıt (OCR)." };
-      return { label: `sayfa ${num(cur + 1)}`, pages: [{ page: cur, text: text.trim() ? text : "(Bu sayfada seçilebilir metin yok; görüntüye bak.)" }], image };
+      // "later": önizleme. Sayfa görüntüsü (1400 px çizim + JPEG) her sayfa değişiminde değil, Sor'a basınca hazırlanır.
+      const vision = !!withImage && visionReady(settings.ai);
+      const image = vision && withImage !== "later" ? await pageImage(cur, [0, 0, 1, 1], 1400) : undefined;
+      if (!text.trim() && !vision) return { error: "Bu sayfada seçilebilir metin yok (taranmış olabilir). Alan seç ile sor ya da Dosya menüsünden Metni tanıt (OCR)." };
+      return { label: `sayfa ${num(cur + 1)}`, pages: [{ page: cur, text: text.trim() ? text : "(Bu sayfada seçilebilir metin yok; görüntüye bak.)" }], image, imageLater: vision && !image };
     }
     case "area": {
       if (!area || area.file !== reader.file.rec.hash) return { error: "Önce Alan seç ile sayfada sormak istediğin yeri çerçevele." };

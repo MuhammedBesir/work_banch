@@ -63,13 +63,24 @@ export function mathNode(tex: string, display: boolean): HTMLElement {
     el.classList.add("is-raw");
     return el;
   }
-  try {
-    el.innerHTML = katex.renderToString(tex, { displayMode: display, throwOnError: false, output: "htmlAndMathml", strict: "ignore" });
-  } catch {
-    el.textContent = tex;
+  // Akış sırasında cevap her karede baştan çizilir: aynı ifade KaTeX'e bir kez verilir, sonra önbellekten gelir.
+  const key = `${display ? "D" : "I"}${tex}`;
+  let html = rendered.get(key);
+  if (html === undefined) {
+    try {
+      html = katex.renderToString(tex, { displayMode: display, throwOnError: false, output: "htmlAndMathml", strict: "ignore" });
+    } catch {
+      html = "";
+    }
+    if (rendered.size > 500) rendered.clear();
+    rendered.set(key, html);
   }
+  if (html) el.innerHTML = html;
+  else el.textContent = tex;
   return el;
 }
+
+const rendered = new Map<string, string>();
 
 /** Düz metne (kopyala, not olarak ekle): LaTeX okunur karakterlere yaklaşık çevrilir. */
 export function mathToPlain(text: string): string {

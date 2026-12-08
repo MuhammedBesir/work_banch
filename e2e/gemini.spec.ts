@@ -213,3 +213,51 @@ test("Groq: ücretsiz anahtarla kur, sayfayı özetlet, sınır mesajı", async 
   await expect(page.locator(".cm-ai")).toContainText("42 sn sonra");
   expect(errors.filter((e) => !/429|Too Many/.test(e))).toEqual([]);
 });
+
+test("Gemini: düşünme düzeyi reddedilince iner; Markdown işaretleri görünmez; alıntı kesintisinde yazılan kalır", async ({ page, browserName }) => {
+  test.skip(browserName !== "chromium", "ağ taklidi bir tarayıcıda yeterli");
+  const errors = collectErrors(page);
+  const levels: unknown[] = [];
+  let images = 0;
+  await page.route("https://generativelanguage.googleapis.com/v1beta/models/*:streamGenerateContent*", async (route) => {
+    const body = route.request().postDataJSON() as { generationConfig: { thinkingConfig?: { thinkingLevel?: string } }; contents: { parts: { inline_data?: unknown }[] }[] };
+    const level = body.generationConfig.thinkingConfig?.thinkingLevel;
+    levels.push(level ?? null);
+    if (body.contents.at(-1)!.parts.some((p) => p.inline_data)) images++;
+    if (level === "minimal") {
+      await route.fulfill({ status: 400, json: { error: { code: 400, message: "Thinking level MINIMAL is not supported for this model.", status: "INVALID_ARGUMENT" } } });
+      return;
+    }
+    await route.fulfill({
+      headers: { "content-type": "text/event-stream" },
+      body: `data: ${JSON.stringify({ candidates: [{ content: { parts: [{ text: "# Özet\n**Normal dağılım** simetriktir ve `μ` ortalamadır. " }] } }] })}\r\n\r\n`
+        + `data: ${JSON.stringify({ candidates: [{ content: { parts: [{ text: "Uzun alıntı" }] }, finishReason: "RECITATION" }] })}\r\n\r\n`,
+    });
+  });
+  await openSample(page);
+  await setupGemini(page);
+  await page.locator(".cm-stage").focus();
+  await page.keyboard.press("Control+j");
+  // Önizleme sayfa görüntüsünü çizmez ama gideceğini söyler.
+  await expect(page.locator(".cm-ai")).toContainText("+ görüntü");
+  await page.getByRole("button", { name: "Bu sayfayı özetle" }).click();
+  const a = page.locator(".cm-ai__a").last();
+  await expect(a).toContainText("Normal dağılım simetriktir");
+  await expect(a.locator("strong")).toHaveText("Normal dağılım");
+  await expect(a.locator("code")).toHaveText("μ");
+  await expect(a).not.toContainText("**");
+  await expect(a).not.toContainText("# Özet");
+  await expect(a.locator(".cm-ai__h")).toHaveText("Özet");
+  await expect(a).toContainText("Uzun alıntı");
+  await expect(a).toContainText("Sağlayıcı cevabı yarıda kesti");
+  // minimal reddedildi → low; görüntü Sor'a basınca hazırlanıp gitti.
+  expect(levels).toEqual(["minimal", "low"]);
+  expect(images).toBe(2);
+
+  // İkinci soruda öğrenilen düzey doğrudan kullanılır (yeniden 400 yok).
+  await page.getByRole("button", { name: "Yeniden üret" }).click();
+  await expect(page.locator(".cm-ai__a").last()).toContainText("Normal dağılım");
+  expect(levels).toEqual(["minimal", "low", "low"]);
+  // Bilerek döndürülen 400'ün tarayıcı kaydı dışında hata yok.
+  expect(errors.filter((e) => !/status of 400/.test(e))).toEqual([]);
+});

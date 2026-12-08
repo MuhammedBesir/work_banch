@@ -7,6 +7,8 @@ export interface AiContext {
   pages: { page: number; text: string }[];
   /** Seçilen alanın ya da sayfanın görüntüsü (şekil, formül, tablo): görsel destekleyen sağlayıcıya gider. */
   image?: { base64: string; mediaType: "image/png" | "image/jpeg"; thumb: string };
+  /** Görüntü gönderilecek ama henüz çizilmedi: önizlemede her sayfa değişiminde çizilmesin diye Sor'a basınca hazırlanır. */
+  imageLater?: boolean;
 }
 
 export interface Turn {

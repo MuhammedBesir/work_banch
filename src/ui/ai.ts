@@ -22,7 +22,7 @@ export interface AiActions {
   fullscreen?(on: boolean): void;
   settings(): AiSettings;
   /** Kapsamın metni; olmazsa nedeni. */
-  context(scope: Scope, withImage: boolean): Promise<AiContext | { error: string }>;
+  context(scope: Scope, withImage: boolean | "later"): Promise<AiContext | { error: string }>;
   counts(): { selection: boolean; hl2: number; hl4: number };
   /** Kaynak etiketinin üstüne gelince sayfadaki dayanak metni göster / gizle. */
   citeHover(c: Cite | null): void;
@@ -151,6 +151,7 @@ export class AiPanel {
     this.mode.textContent = `${cloud ? "Bulut" : AI_PROVIDERS[s.mode].short} · ${aiModelLabel(s)}`;
     this.renderQuick();
     this.renderScope();
+    preconnect(s.mode);
     void this.loadPreview();
     if (!this.historyLoaded) {
       this.historyLoaded = true;
@@ -223,8 +224,12 @@ export class AiPanel {
 
   /** Sayfa değişince "Bu sayfa" kapsamı da değişir. */
   pageChanged(): void {
-    if ((this.scope === "page" || this.scope === "section") && !this.abort) void this.loadPreview();
+    if (!(this.scope === "page" || this.scope === "section") || this.abort) return;
+    // Kaydırırken her sayfada değil, durunca: bölüm kapsamında onlarca sayfanın metni okunur.
+    clearTimeout(this.pageTimer);
+    this.pageTimer = window.setTimeout(() => void this.loadPreview(), 250);
   }
+  private pageTimer = 0;
 
   selectionChanged(): void {
     if (this.scope === "selection" && !this.abort) void this.loadPreview();
@@ -304,7 +309,7 @@ export class AiPanel {
   private async loadPreview(): Promise<void> {
     const run = ++this.previewRun;
     this.sentLine.textContent = "Gönderilecek metin hazırlanıyor…";
-    const ctx = await this.actions.context(this.scope, this.withImage);
+    const ctx = await this.actions.context(this.scope, this.withImage && "later");
     if (run !== this.previewRun) return;
     if ("error" in ctx) {
       this.ctx = null;
@@ -329,7 +334,7 @@ export class AiPanel {
     // Sade özet: "sayfa 15 · 48 karakter + görüntü · Göster"; alan seçiliyse küçük önizleme.
     this.sentLine.replaceChildren(
       ...(this.ctx.image ? [h("img", { class: "cm-ai__mini", src: this.ctx.image.thumb, alt: "" })] : []),
-      h("span", { text: `${this.ctx.label}${this.edited ? " (kırpıldı)" : ""} · ${num(chars)} karakter${this.ctx.image ? " + görüntü" : ""}` }),
+      h("span", { text: `${this.ctx.label}${this.edited ? " (kırpıldı)" : ""} · ${num(chars)} karakter${this.ctx.image || this.ctx.imageLater ? " + görüntü" : ""}` }),
       toggle,
     );
   }
@@ -339,7 +344,7 @@ export class AiPanel {
     if (!this.ctx) return null;
     if (!this.edited) return this.ctx;
     const page = this.ctx.pages[0]?.page ?? 0;
-    return { label: `${this.ctx.label} (kırpıldı)`, pages: [{ page, text: this.preview.value }], image: this.ctx.image };
+    return { label: `${this.ctx.label} (kırpıldı)`, pages: [{ page, text: this.preview.value }], image: this.ctx.image, imageLater: this.ctx.imageLater };
   }
 
   private submit(): void {
@@ -379,6 +384,11 @@ export class AiPanel {
       toast("Bu kapsamda gönderilecek metin yok. Başka bir kapsam seç.");
       return;
     }
+    if (ctx.imageLater && !ctx.image) {
+      // Önizlemede çizilmeyen sayfa görüntüsü şimdi hazırlanır (kırpılmış metin korunur).
+      const full = await this.actions.context(scope, true);
+      ctx = { ...ctx, image: "error" in full ? undefined : full.image, imageLater: false };
+    }
     if (s.mode === "device" && contextChars(ctx) > DEVICE_MAX_CHARS) {
       toast(`Cihazdaki model en fazla ${num(DEVICE_MAX_CHARS)} karakter okuyabilir; bu kapsam ${num(contextChars(ctx))}. Seçim ya da Bu sayfa kapsamını kullan, ya da metni kırp.`, undefined, 7000);
       return;
@@ -414,10 +424,14 @@ export class AiPanel {
         question,
         image: ctx.image ? { base64: ctx.image.base64, mediaType: ctx.image.mediaType } : undefined,
         signal: this.abort.signal,
+        // Cevap parça parça gelir; her parçada baştan çizmek uzun cevapta arayüzü kasar: en çok ~12 kez/sn çizilir.
         onText: (d) => {
           text += d;
-          cancelAnimationFrame(frame);
-          frame = requestAnimationFrame(() => this.renderAnswer(answer, text, false));
+          if (frame) return;
+          frame = window.setTimeout(() => {
+            frame = 0;
+            this.renderAnswer(answer, text, false);
+          }, text.length < 400 ? 30 : 80);
         },
         onNotice: (t) => turn.append(h("p", { class: "cm-ai__usage", text: t })),
         // Cihazda: ilk cevapta model indirilip hazırlanırken ilerleme.
@@ -429,8 +443,8 @@ export class AiPanel {
           );
         },
       });
-      cancelAnimationFrame(frame);
-      if (res.stop === "refusal") {
+      clearTimeout(frame);
+      if (res.stop === "refusal" && !res.text.trim()) {
         this.renderError(answer, { title: "AI bu isteği cevaplamadı", text: "Soruyu ya da kapsamı değiştirip yeniden dene." });
       } else {
         this.renderAnswer(answer, res.text, true);
@@ -447,9 +461,11 @@ export class AiPanel {
           if (!n) answer.append(h("p", { class: "cm-muted", text: "Cevapta kart biçimi bulunamadı; yeniden üretmeyi dene." }));
         }
         if (res.stop === "max_tokens") answer.append(h("p", { class: "cm-muted", text: "Cevap uzunluk sınırında kesildi." }));
+        // Gemini, belgeden uzun alıntıyı telif kaygısıyla keser (RECITATION): yazılan kısım kalır, nedeni söylenir.
+        if (res.stop === "recitation" || res.stop === "refusal") answer.append(h("p", { class: "cm-muted", text: "Sağlayıcı cevabı yarıda kesti (belgeden uzun alıntı ya da içerik kuralı). Yeniden üret ya da soruyu \"kendi cümlelerinle açıkla\" diye sor." }));
       }
     } catch (err) {
-      cancelAnimationFrame(frame);
+      clearTimeout(frame);
       if (text) this.renderAnswer(answer, text, true);
       this.renderError(answer, await client.friendlyError(s, err), !!text);
       if (text) turn.append(this.answerActions(text, question, scope));
@@ -483,10 +499,12 @@ export class AiPanel {
     let list: HTMLUListElement | null = null;
     for (const block of text.split(/\n{2,}/)) {
       for (const line of block.split("\n")) {
-        if (!line.trim()) continue;
-        const bullet = /^\s*[-•*]\s+/.test(line);
-        const p = bullet ? h("li") : h("p");
-        for (const s of segment(line.replace(/^\s*[-•*]\s+/, ""))) {
+        if (!line.trim() || /^\s*([-*_])\1{2,}\s*$/.test(line)) continue;
+        // Model istemi dinlemeyip Markdown başlığı yazarsa (# Başlık) kalın paragraf olur, "#" görünmez.
+        const heading = /^\s*#{1,6}\s+/.test(line);
+        const bullet = !heading && /^\s*[-•*+]\s+/.test(line);
+        const p = bullet ? h("li") : h("p", heading ? { class: "cm-ai__h" } : {});
+        for (const s of segment(line.replace(/^\s*(?:#{1,6}|[-•*+])\s+/, ""))) {
           const span = h("span", { class: final && !s.cites.length ? "cm-ai__nosrc" : "" }, s.text);
           for (const c of s.cites) span.append(" ", this.citeChip(c));
           p.append(span, " ");
@@ -503,6 +521,7 @@ export class AiPanel {
     }
     el.replaceChildren(frag);
     math.restore(el);
+    inlineMarkdown(el, final);
   }
 
   private citeChip(c: Cite): HTMLElement {
@@ -539,4 +558,48 @@ export class AiPanel {
       }),
     );
   }
+}
+
+/**
+ * Cevaptaki satır içi Markdown (**kalın**, *eğik*, `kod`): işaretler ekranda görünmesin.
+ * Matematik öğelerine dokunulmaz. Akış bitince eşi kalmamış "**" de silinir.
+ */
+function inlineMarkdown(root: HTMLElement, final: boolean): void {
+  const MD = /\*\*(?=\S)([^*]+?)\*\*|__(?=\S)([^_]+?)__|(?<![\w*])\*(?=\S)([^*\n]+?)\*(?![\w*])|`([^`\n]+)`/g;
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+    acceptNode: (n) => (n.parentElement?.closest(".cm-math, .cm-src") ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT),
+  });
+  const nodes: Text[] = [];
+  while (walker.nextNode()) if (/[*_`]/.test((walker.currentNode as Text).data)) nodes.push(walker.currentNode as Text);
+  for (const node of nodes) {
+    const data = node.data;
+    MD.lastIndex = 0;
+    if (!MD.test(data)) {
+      if (final && data.includes("**")) node.data = data.replace(/\*\*/g, "");
+      continue;
+    }
+    MD.lastIndex = 0;
+    const frag = document.createDocumentFragment();
+    let last = 0;
+    for (const m of data.matchAll(MD)) {
+      frag.append(data.slice(last, m.index));
+      const [, b1, b2, it, code] = m;
+      frag.append(code !== undefined ? h("code", { text: code }) : it !== undefined ? h("em", { text: it }) : h("strong", { text: b1 ?? b2 }));
+      last = m.index! + m[0].length;
+    }
+    const rest = data.slice(last);
+    frag.append(final ? rest.replace(/\*\*/g, "") : rest);
+    node.replaceWith(frag);
+  }
+}
+
+/** Panel açılınca sağlayıcıya bağlantı (DNS + TLS) önceden kurulur: ilk sorudaki bekleme kısalır. */
+const ORIGINS: Partial<Record<string, string>> = {
+  anthropic: "https://api.anthropic.com", openai: "https://api.openai.com", gemini: "https://generativelanguage.googleapis.com",
+  groq: "https://api.groq.com", openrouter: "https://openrouter.ai",
+};
+function preconnect(mode: string): void {
+  const href = ORIGINS[mode];
+  if (!href || document.head.querySelector(`link[rel="preconnect"][href="${href}"]`)) return;
+  document.head.append(h("link", { rel: "preconnect", href, crossorigin: "anonymous" }));
 }
