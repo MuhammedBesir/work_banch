@@ -209,7 +209,13 @@ function settingsDialog(): void {
       },
       clear: async () => {
         const books = await notebookHashes();
-        await deleteAllCopies(books);
+        try {
+          await deleteAllCopies(books);
+        } catch (err) {
+          console.error(err);
+          toast("Bazı PDF kopyaları silinemedi. Sayfayı yenileyip yeniden dene.");
+          return;
+        }
         toast(`Tarayıcıdaki PDF kopyaları silindi; vurguların${books.size ? " ve not defterlerin" : ""} duruyor`);
         if (home) void refreshRecent();
       },
@@ -324,6 +330,22 @@ function pickBackup(): void {
   input.click();
 }
 
+/** Aynı anda açık diğer sekmeler: burada silinen veriyi geri yazmasınlar. */
+const tabs = typeof BroadcastChannel === "undefined" ? null : new BroadcastChannel("defter");
+tabs?.addEventListener("message", (e: MessageEvent<{ wipe?: "start" | "end"; gone?: string }>) => {
+  const { wipe, gone } = e.data;
+  if (gone) {
+    db.markGone(gone);
+    if (reader?.file.rec.hash === gone) closeReader();
+    else if (reader) return;
+    void showHome();
+  }
+  if (wipe === "start") {
+    closeReader();
+    db.sealWrites(true);
+  } else if (wipe === "end") location.reload();
+});
+
 async function wipeAll(): Promise<void> {
   const total = (await db.allHighlights()).length;
   const ok = await confirmDialog({
@@ -336,16 +358,20 @@ async function wipeAll(): Promise<void> {
   // Önce belge kapanır ve yazma kilitlenir; sonra silinir. Sayfa yenilenir: bellekte ve süren işlerde de bir şey kalmaz.
   closeReader();
   db.sealWrites(true);
+  tabs?.postMessage({ wipe: "start" });
   try {
+    await new Promise((res) => setTimeout(res, 150)); // diğer sekmeler de yazmayı bıraksın
     await db.clearAll();
     await deleteAllCopies();
   } catch (err) {
     db.sealWrites(false);
+    tabs?.postMessage({ wipe: "end" });
     console.error(err);
-    toast("Veriler silinemedi. Sayfayı yenileyip yeniden dene.", undefined, 7000);
+    toast("Verilerin tamamı silinemedi. Sayfayı yenileyip yeniden dene.", undefined, 7000);
     await showHome();
     return;
   }
+  tabs?.postMessage({ wipe: "end" });
   try { sessionStorage.setItem("defter.wiped", "1"); } catch { /* depolama kapalı */ }
   location.reload();
 }
@@ -529,11 +555,16 @@ async function organize(rec: FileRecord, what: import("./ui/home").Organize): Pr
       toast("Dosya kilitlendi.");
     }
   } else if (what === "remove") {
+    // Kayıt silinince kilit de gider; dosya yeniden açılınca vurgu ve notlar PIN'siz görünürdü.
+    if (cur.lock && !(await unlock(cur))) return;
     const ok = cur.notebook
       ? await confirmDialog({ title: "Not defteri silinsin mi?", text: `„${cur.name}" bu uygulamada oluşturuldu ve başka yerde kopyası yok. Silersen yazdıklarınla birlikte geri getirilemez. Saklamak istersen önce defteri açıp dışa aktar.`, ok: "Kalıcı olarak sil", danger: true })
       : await confirmDialog({ title: "Listeden kaldırılsın mı?", text: `„${cur.name}" son açılanlardan kalkar. Vurgu ve notların silinmez; aynı dosyayı açınca geri gelir.`, ok: "Kaldır" });
     if (!ok) return;
-    if (cur.notebook) await db.deleteFileData(cur.hash);
+    if (cur.notebook) {
+      await db.deleteFileData(cur.hash);
+      tabs?.postMessage({ gone: cur.hash });
+    }
     else await db.deleteFile(cur.hash);
     await deleteCopy(cur.hash);
     await refreshRecent();
@@ -704,11 +735,12 @@ async function showHome(): Promise<void> {
     pick: () => void pickFile(),
     openRecent: (row) => void openRecent(row),
     clearRecent: async () => {
-      const books = await notebookHashes();
-      for (const f of await db.allFiles()) if (!books.has(f.hash)) await db.deleteFile(f.hash);
-      await deleteAllCopies(books);
+      // Not defterlerinin başka kopyası yok; kilitli dosyada kayıt silinirse kilit de kalkardı.
+      const keep = new Set((await db.allFiles()).filter((f) => f.notebook || f.lock).map((f) => f.hash));
+      for (const f of await db.allFiles()) if (!keep.has(f.hash)) await db.deleteFile(f.hash);
+      await deleteAllCopies(keep).catch((err) => (console.error(err), toast("Bazı PDF kopyaları silinemedi. Sayfayı yenileyip yeniden dene.")));
       await refreshRecent();
-      if (books.size) toast("Not defterlerin duruyor: başka yerde kopyaları yok. Silmek için defterin menüsünü kullan.", undefined, 6000);
+      if (keep.size) toast("Not defterlerin ve kilitli dosyaların duruyor. Silmek için dosyanın kendi menüsünü kullan.", undefined, 6000);
     },
     settings: settingsDialog,
     newNotebook: () => void newNotebook(),

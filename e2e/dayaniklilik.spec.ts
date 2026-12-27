@@ -133,3 +133,56 @@ test("Tüm verileri sil: belge açıkken ve arka planda tanıma sürerken geriye
   });
   expect(left).toEqual({ files: [], meta: [] });
 });
+
+test("Tüm verileri sil: başka sekmede açık belge silineni geri yazamaz; silinemezse silindi denmez", async ({ page, context, browserName }) => {
+  test.skip(browserName !== "chromium", "bir tarayıcıda yeterli");
+  await openSample(page);
+  const other = await context.newPage();
+  await openSample(other);
+  await page.goto("/");
+  const wipe = async () => {
+    await page.getByRole("button", { name: "Ayarlar" }).first().click();
+    await page.getByRole("button", { name: /tüm verileri sil/ }).click();
+    await page.locator(".cm-dialog").getByRole("button", { name: /vurguyu sil/ }).click();
+  };
+  // Kopya klasörü silinemiyorsa başarı bildirilmez.
+  await page.evaluate(() => {
+    const p = FileSystemDirectoryHandle.prototype as unknown as { removeEntry: unknown; old: unknown };
+    p.old = p.removeEntry;
+    p.removeEntry = async () => { throw new DOMException("kilitli", "NoModificationAllowedError"); };
+  });
+  await wipe();
+  await expect(page.locator(".cm-toast").last()).toContainText("silinemedi");
+  await page.reload();
+  await openSample(other);
+  await wipe();
+  await expect(page.locator(".cm-toast").last()).toContainText("Tüm veriler silindi");
+  // Diğer sekme belgeyi bırakıp boş kitaplığa döner.
+  await expect(other.locator(".cm-page")).toHaveCount(0);
+  await expect(other.locator(".cm-home").first()).toBeVisible();
+  await other.close();
+  await page.reload();
+  await expect(page.locator(".cm-home").first()).toBeVisible();
+  await expect(page.getByText("IST201_Bolum4")).toHaveCount(0);
+});
+
+test("Kilitli dosya: PIN bilinmeden listeden kaldırılamaz, toplu temizlikte kilidiyle kalır", async ({ page }) => {
+  await openSample(page);
+  await page.goto("/");
+  const menu = async (item: RegExp) => {
+    await page.locator("[aria-haspopup=menu][aria-label*=IST201]").first().click();
+    await page.getByRole("menuitem", { name: item }).click();
+  };
+  await menu(/^Kilitle/);
+  for (const i of await page.locator(".cm-dialog input").all()) await i.fill("4826");
+  await page.locator(".cm-dialog .cm-btn--primary").click();
+  await expect(page.locator(".cm-toast").last()).toContainText("kilitlendi");
+  await menu(/Listeden kaldır/);
+  await expect(page.locator(".cm-dialog")).toContainText("PIN");
+  await page.keyboard.press("Escape");
+  await expect(page.getByText("IST201_Bolum4").first()).toBeVisible();
+  await page.getByRole("button", { name: /Diğer: paylaşım paketi/ }).click();
+  await page.getByRole("menuitem", { name: "Son açılanları temizle" }).click();
+  await expect(page.locator(".cm-toast").last()).toContainText("kilitli dosyaların duruyor");
+  await expect(page.getByText("IST201_Bolum4").first()).toBeVisible();
+});

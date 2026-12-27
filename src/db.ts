@@ -84,6 +84,7 @@ let sealed = false;
 export function sealWrites(on: boolean): void {
   sealed = on;
 }
+export const isSealed = (): boolean => sealed;
 /** Kalıcı silinen dosyalar: geç biten iş onlara kayıt ekleyemez. Dosya yeniden açılırsa (putFile) kalkar. */
 const gone = new Set<string>();
 
@@ -275,6 +276,11 @@ export async function deleteRecording(id: string): Promise<void> {
 }
 
 const FILE_META = ["ai", "ocr", "hw", "thumb", "quiz"];
+
+/** Dosya (başka sekmede) kalıcı silindi: bu sekmenin geç biten işi ona kayıt yazmasın. */
+export function markGone(hash: string): void {
+  gone.add(hash);
+}
 
 /** Dosyayı ve ona bağlı her şeyi (vurgu, yazı, kart, ses kaydı, sohbet, tanınan metin, kapak) tek işlemde siler. */
 export async function deleteFileData(hash: string): Promise<void> {

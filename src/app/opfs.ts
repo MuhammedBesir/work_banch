@@ -23,8 +23,19 @@ async function dir(): Promise<Dir | null> {
 /** Kopya bir yerde saklanabiliyor mu (OPFS ya da IndexedDB). */
 export const opfsSupported = (): boolean => typeof indexedDB !== "undefined" || typeof navigator.storage?.getDirectory === "function";
 
+/** Süren kopyalamalar: silme bunların bitmesini bekler, yoksa kopya silindikten sonra yeniden oluşurdu. */
+const saving = new Set<Promise<boolean>>();
+
 /** Kopyayı sakla; kota yetmezse ya da dosya büyükse sessizce vazgeç. */
-export async function saveCopy(hash: string, bytes: Uint8Array): Promise<boolean> {
+export function saveCopy(hash: string, bytes: Uint8Array): Promise<boolean> {
+  const job = writeCopy(hash, bytes);
+  saving.add(job);
+  const done = () => void saving.delete(job);
+  job.then(done, done);
+  return job;
+}
+
+async function writeCopy(hash: string, bytes: Uint8Array): Promise<boolean> {
   if (bytes.byteLength > MAX_FILE || !bytes.byteLength) return false;
   // Bayt dizisi pdf.js'e aktarılınca boşalabilir: ilk await'ten önce kendi kopyamızı al.
   const buf = bytes.slice().buffer as ArrayBuffer;
@@ -46,7 +57,7 @@ export async function saveCopy(hash: string, bytes: Uint8Array): Promise<boolean
 
 async function saveOpfs(hash: string, blob: Blob): Promise<boolean> {
   const d = await dir();
-  if (!d) return false;
+  if (!d || db.isSealed()) return false;
   const name = `${hash}.pdf`;
   try {
     const fh = await d.getFileHandle(name, { create: true });
@@ -86,6 +97,7 @@ export async function hasCopy(hash: string): Promise<boolean> {
 }
 
 export async function deleteCopy(hash: string): Promise<void> {
+  await Promise.allSettled([...saving]);
   try {
     await (await dir())?.removeEntry(`${hash}.pdf`);
   } catch {
@@ -127,22 +139,19 @@ export async function copiesUsage(): Promise<{ count: number; bytes: number }> {
 
 /** `keep`: korunacak dosyalar (not defterleri: tek nüshaları bu kopyadır). */
 export async function deleteAllCopies(keep: ReadonlySet<string> = new Set()): Promise<void> {
-  try {
-    if (!keep.size) {
-      const root = await navigator.storage?.getDirectory?.();
-      await root?.removeEntry(DIR, { recursive: true });
-    } else {
-      const d = await dir();
-      const names: string[] = [];
-      if (d) for await (const f of (d as Dir & { values(): AsyncIterable<FileSystemHandle> }).values()) names.push(f.name);
-      for (const n of names) if (!keep.has(n.replace(/\.pdf$/, ""))) await d!.removeEntry(n);
-    }
-  } catch {
-    /* yoksa sorun değil */
+  await Promise.allSettled([...saving]);
+  // Silinemeyen kopya sessizce geçilmez: çağıran "silindi" demesin. Hiç olmaması sorun değil.
+  const missing = (e: unknown) => {
+    if ((e as DOMException)?.name !== "NotFoundError") throw e;
+  };
+  // Depoya hiç erişilemiyorsa (gizli pencere, eski tarayıcı) orada kopya da yoktur.
+  const root = await navigator.storage?.getDirectory?.().catch(() => null);
+  if (root && !keep.size) await root.removeEntry(DIR, { recursive: true }).catch(missing);
+  else if (root) {
+    const d = await root.getDirectoryHandle(DIR, { create: true });
+    const names: string[] = [];
+    for await (const f of (d as Dir & { values(): AsyncIterable<FileSystemHandle> }).values()) names.push(f.name);
+    for (const n of names) if (!keep.has(n.replace(/\.pdf$/, ""))) await d.removeEntry(n).catch(missing);
   }
-  try {
-    for (const k of await db.metaKeys(IDB)) if (!keep.has(k.slice(IDB.length))) await db.deleteMeta(k);
-  } catch {
-    /* yoksa sorun değil */
-  }
+  for (const k of await db.metaKeys(IDB)) if (!keep.has(k.slice(IDB.length))) await db.deleteMeta(k);
 }
