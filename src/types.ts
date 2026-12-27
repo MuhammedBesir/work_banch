@@ -137,6 +137,8 @@ export interface AiSettings {
   models: Record<AiProvider, string>;
   /** OpenAI uyumlu yerel sunucu (Ollama, LM Studio). */
   localUrl: string;
+  /** Uygulanan ayar geçişi (1: hızlı Gemini modeli). */
+  rev?: number;
 }
 
 export const AI_PROVIDERS: Record<AiProvider, { label: string; short: string; cloud: boolean; models: [string, string][] }> = {
@@ -152,7 +154,7 @@ export const AI_PROVIDERS: Record<AiProvider, { label: string; short: string; cl
   // Takma adlar her zaman Google'ın güncel modeline gider; kesin sürüm "Modelleri yükle" ile seçilir.
   gemini: {
     label: "Google Gemini", short: "Gemini", cloud: true,
-    models: [["gemini-flash-latest", "Gemini Flash (güncel, hızlı)"], ["gemini-pro-latest", "Gemini Pro (güncel, en iyi)"], ["gemini-flash-lite-latest", "Gemini Flash-Lite (en ucuz)"]],
+    models: [["gemini-flash-lite-latest", "Gemini Flash-Lite (en hızlı, önerilen)"], ["gemini-flash-latest", "Gemini Flash (daha ayrıntılı; ücretsizde sık yoğun)"], ["gemini-pro-latest", "Gemini Pro (en iyi, yavaş; ücretli)"]],
   },
   // OpenAI uyumlu ücretsiz katmanlı servisler. Model listesi "Modelleri yükle" ile hesaptan da çekilir.
   groq: {
@@ -219,8 +221,9 @@ export const DEFAULT_SETTINGS: Settings = {
   ai: {
     mode: "off",
     keys: { anthropic: "", openai: "", gemini: "", groq: "", openrouter: "" },
-    models: { anthropic: "claude-opus-5-5", openai: "gpt-5-mini", gemini: "gemini-flash-latest", groq: "llama-3.3-70b-versatile", openrouter: "openrouter/free", local: "llama3.1", device: "Qwen2.5-1.5B-Instruct-q4f16_1-MLC" },
+    models: { anthropic: "claude-opus-5-5", openai: "gpt-5-mini", gemini: "gemini-flash-lite-latest", groq: "llama-3.3-70b-versatile", openrouter: "openrouter/free", local: "llama3.1", device: "Qwen2.5-1.5B-Instruct-q4f16_1-MLC" },
     localUrl: "http://localhost:11434/v1",
+    rev: 1,
   },
   pen: { color: "blue", width: 2 },
   errorLog: false,

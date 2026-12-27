@@ -145,6 +145,8 @@ export interface AskResult {
   text: string;
   stop: string | null;
   usage?: Usage;
+  /** Cevabı gerçekten veren model (yedeğe geçildiyse seçilenden farklı). */
+  model?: string;
 }
 
 /** Milyon token başına dolar (giriş, çıkış). Yalnızca fiyatı bilinen modeller; diğerlerinde ücret gösterilmez. */

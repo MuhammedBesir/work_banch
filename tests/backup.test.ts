@@ -37,4 +37,14 @@ describe("yedek", () => {
     expect(() => parseBackup("not json")).toThrow(/okunamadı/);
     expect(() => parseBackup('{"foo":1}')).toThrow(/Defter yedeği değil/);
   });
+
+  it("eski yavaş Gemini varsayılanı bir kez hızlı modele geçer; sonradan elle seçilen korunur", async () => {
+    const s = await db.loadSettings();
+    const { rev: _r, ...old } = { ...s.ai, models: { ...s.ai.models, gemini: "gemini-flash-latest" } };
+    await db.saveSettings({ ...s, ai: old });
+    const now = await db.loadSettings();
+    expect(now.ai.models.gemini).toBe("gemini-flash-lite-latest");
+    await db.saveSettings({ ...now, ai: { ...now.ai, models: { ...now.ai.models, gemini: "gemini-flash-latest" } } });
+    expect((await db.loadSettings()).ai.models.gemini).toBe("gemini-flash-latest");
+  });
 });

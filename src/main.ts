@@ -1092,6 +1092,8 @@ async function openReader(file: OpenDoc): Promise<void> {
     fullscreen: (on) => reader?.body.classList.toggle("is-ai-full", on),
     settings: () => settings.ai,
     context: (scope, withImage) => aiContext(scope, withImage),
+    // Metni de giden sayfada görüntü şekil ve formül içindir: küçük olur, çabuk gider. Taranmış sayfada yazı görüntüden okunur.
+    image: async (page) => pageImage(page, [0, 0, 1, 1], (await textOf(page)).trim() ? 1100 : 1400),
     pickArea: () => void pickArea(),
     vision: () => visionReady(settings.ai),
     counts: () => ({ selection: !!lastSelection, hl2: highlights.filter((x) => x.color === 2).length, hl4: highlights.filter((x) => x.color === 4).length }),
@@ -2425,7 +2427,7 @@ async function pickArea(): Promise<void> {
 }
 
 /** Kapsamın metni. Dosyanın tamamı asla kendiliğinden gönderilmez; uzun kapsam kırpılmaz, söylenir. */
-async function aiContext(scope: Scope, withImage: boolean | "later" = false): Promise<AiContext | { error: string }> {
+async function aiContext(scope: Scope, withImage = false): Promise<AiContext | { error: string }> {
   if (!reader) return { error: "Açık dosya yok." };
   const cur = reader.viewer.current;
   const hlPages = (list: Highlight[], label: string, withWriting = false): AiContext | { error: string } => {
@@ -2463,11 +2465,10 @@ async function aiContext(scope: Scope, withImage: boolean | "later" = false): Pr
     case "page": {
       const text = await textOf(cur);
       // Görüntü de gidiyorsa metni olmayan (taranmış, şekilli) sayfa da sorulabilir.
-      // "later": önizleme. Sayfa görüntüsü (1400 px çizim + JPEG) her sayfa değişiminde değil, Sor'a basınca hazırlanır.
-      const vision = !!withImage && visionReady(settings.ai);
-      const image = vision && withImage !== "later" ? await pageImage(cur, [0, 0, 1, 1], 1400) : undefined;
+      // Görüntü burada çizilmez (her sayfa değişiminde pahalı olurdu): soru yazılırken ya da Sor'a basınca hazırlanır.
+      const vision = withImage && visionReady(settings.ai);
       if (!text.trim() && !vision) return { error: "Bu sayfada seçilebilir metin yok (taranmış olabilir). Alan seç ile sor ya da Dosya menüsünden Metni tanıt (OCR)." };
-      return { label: `sayfa ${num(cur + 1)}`, pages: [{ page: cur, text: text.trim() ? text : "(Bu sayfada seçilebilir metin yok; görüntüye bak.)" }], image, imageLater: vision && !image };
+      return { label: `sayfa ${num(cur + 1)}`, pages: [{ page: cur, text: text.trim() ? text : "(Bu sayfada seçilebilir metin yok; görüntüye bak.)" }], imageLater: vision };
     }
     case "area": {
       if (!area || area.file !== reader.file.rec.hash) return { error: "Önce Alan seç ile sayfada sormak istediğin yeri çerçevele." };

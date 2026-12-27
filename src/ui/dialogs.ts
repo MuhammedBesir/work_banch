@@ -280,11 +280,10 @@ export function openExport(o: {
 // ---------- Kısayollar ----------
 
 const SHORTCUTS: [string, [string, string][]][] = [
-  ["Okuma", [["J / →", "Sonraki sayfa"], ["K / ←", "Önceki sayfa"], ["G", "Sayfaya git"], ["Ctrl F", "Ara"], ["F", "Odak modu"], ["[  /  ]", "Sol şerit / sağ panel"], ["Ctrl + / −", "Yakınlaştır / uzaklaştır"], ["Ctrl 0", "Genişliğe sığdır"], ["B", "Sayfaya yer imi"], ["Shift N", "Sayfa notu"], ["Ctrl O", "Dosya aç"], ["Alt 1 / Alt 2 / Alt 3", "Oku / Yaz / Düzenle modu"], ["Ctrl J", "AI paneli (AI açıksa)"], ["Alt T", "Tekrar modu"], ["Alt R", "Ses kaydını başlat / bitir"]]],
+  ["Okuma", [["J / →", "Sonraki sayfa"], ["K / ←", "Önceki sayfa"], ["G", "Sayfaya git"], ["Ctrl F", "Ara"], ["F", "Odak modu"], ["[", "Sol şerit"], ["Ctrl + / −", "Yakınlaştır / uzaklaştır"], ["Ctrl 0", "Genişliğe sığdır"], ["B", "Sayfaya yer imi"], ["Shift N", "Sayfa notu"], ["Ctrl O", "Dosya aç"], ["Alt 1 / Alt 2 / Alt 3", "Oku / Yaz / Düzenle modu"], ["Ctrl J", "AI paneli (AI açıksa)"], ["Alt T", "Tekrar modu"], ["Alt R", "Ses kaydını başlat / bitir"]]],
   ["Seçim varken", [["1 – 4", "Vurgu rengi"], ["N", "Not ekle"], ["C", "Kopyala"], ["A", "AI'ya sor (AI açıksa)"], ["Esc", "Kapat"], ["Ctrl Z", "Silineni geri al"]]],
   ["Tekrar modu", [["Space", "Cevabı göster"], ["1 / 2 / 3", "Bilemedim / Zorlandım / Bildim"], ["G", "Kaynak sayfaya git"], ["E", "Kartı düzenle"], ["Esc", "Belgeye dön"]]],
   ["Yaz modu", [["V", "Seç"], ["L", "Kement"], ["H", "Vurgu"], ["P", "Kalem"], ["T", "Metin kutusu"], ["S", "Yapışkan not"], ["R", "Şekil"], ["I", "Resim"], ["E", "Silgi"], ["Shift 1 – 3", "Kalem rengi"], ["Çiz ve bekle", "Şekli düzelt"], ["Kalem yan tuşu", "Basılıyken silgi"], ["Ctrl V", "Resim yapıştır"], ["Ctrl B / I / U", "Notta kalın / italik / altı çizili"], ["Ctrl Z / Ctrl Shift Z", "Geri al / yinele"], ["Del", "Seçili işareti sil"], ["Esc", "Seçimi kaldır / Oku moduna dön"]]],
-  ["İşaretler paneli", [["J / K", "Satır gez"], ["Enter", "Vurguya atla"], ["E", "Notu düzenle"], ["Delete", "Sil"], ["Ctrl Enter", "Notu kapat"]]],
   ["Düzenle modu", [["Oklar", "Gez"], ["Space", "Seç"], ["Shift + ok", "Aralık seç"], ["Ctrl ↑ / ↓", "Seçileni taşı"], ["R", "Döndür"], ["Ctrl D", "Çoğalt"], ["Del", "Sil"], ["Ctrl Z", "Geri al"]]],
 ];
 
@@ -366,6 +365,8 @@ export function openAiSetup(current: AiSettings, save: (ai: AiSettings) => void,
   const modelInput = (p: AiProvider, free: boolean) => {
     if (!free) {
       const sel = h("select", { class: "cm-input", "aria-label": "Model" }, ...AI_PROVIDERS[p].models.map(([id, l]) => h("option", { value: id, text: l, selected: id === ai.models[p] })));
+      // Hesaptan seçilmiş model hazır listede olmayabilir: kutu yanlışlıkla ilk modeli göstermesin.
+      if (!AI_PROVIDERS[p].models.some(([id]) => id === ai.models[p])) sel.append(h("option", { value: ai.models[p], text: ai.models[p], selected: true }));
       sel.addEventListener("change", () => (ai.models[p] = sel.value));
       return sel;
     }
@@ -418,12 +419,6 @@ export function openAiSetup(current: AiSettings, save: (ai: AiSettings) => void,
         try {
           const { listModels } = await import("../ai/gemini");
           const list = await listModels(ai.keys.gemini);
-          // Takma ad (…-latest) yoğun önizleme modeline gidebiliyor: hesabın en yeni kararlı Flash modelini öner.
-          if (/-latest$/.test(ai.models.gemini)) {
-            const ver = (id: string) => Number(/gemini-(\d+(?:\.\d+)?)/.exec(id)?.[1] ?? 0);
-            const stable = list.map((m) => m.id).filter((id) => /flash/.test(id) && !/lite|preview|exp|latest/.test(id)).sort((a, b) => ver(b) - ver(a))[0];
-            if (stable) ai.models.gemini = stable;
-          }
           const opts = [...AI_PROVIDERS.gemini.models.map(([id, l]) => ({ id, label: l })), ...list.filter((m) => !AI_PROVIDERS.gemini.models.some(([id]) => id === m.id))];
           sel.replaceChildren(...opts.map((m) => h("option", { value: m.id, text: m.label === m.id ? m.id : `${m.label} · ${m.id}`, selected: m.id === ai.models.gemini })));
           status.textContent = `Anahtar çalışıyor · ${list.length} model bulundu.`;

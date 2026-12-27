@@ -29,109 +29,177 @@ async function fail(res: Response): Promise<never> {
   throw new GeminiError(res.status, reason, message, retryAfter);
 }
 
-/** Yoğunlukta denenecek takma adlar (hesabın model listesi alınamazsa). */
-const FALLBACKS = ["gemini-flash-latest", "gemini-flash-lite-latest"];
+// ---------- Model yarışı ----------
+//
+// Ücretsiz katmanda büyük Flash modelleri sık sık 503 döner ya da istek onlarca saniye cevapsız kalır; Flash-Lite aynı
+// anda birkaç saniyede cevap verir. Bu yüzden bir modelde ısrar edilmez: hata gelirse hemen, ses çıkmazsa kısa bir
+// süre sonra yedek model de başlatılır. İlk kelimeyi yazan kazanır, diğer istek iptal edilir.
+
+/** Yedekler, en çabuk ve en az yoğun olandan başlayarak. Hesapta olmayan (404) atlanır. */
+const BACKUPS = ["gemini-flash-lite-latest", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-flash-latest"];
 
 const version = (id: string) => Number(/gemini-(\d+(?:\.\d+)?)/.exec(id)?.[1] ?? 0);
 
-/**
- * Yedek zinciri: önce hesabın gerçekten kullanabildiği kararlı (önizleme olmayan) Flash modelleri,
- * yeniden eskiye, sonra Flash-Lite; liste alınamazsa takma adlar. Takma ad (…-latest) yoğun önizleme
- * modeline gidebildiği için kararlı sürümler öne alınır.
- */
-let chainCache: { key: string; list: string[] } | null = null;
-async function fallbackChain(apiKey: string, model: string): Promise<string[]> {
-  let stable: string[] = [];
-  try {
-    if (chainCache?.key !== apiKey) {
-      const all = (await listModels(apiKey)).map((m) => m.id).filter((id) => !/preview|exp|latest|thinking|tuning/.test(id));
-      const flash = all.filter((id) => /flash/.test(id) && !/lite/.test(id)).sort((a, b) => version(b) - version(a));
-      const lite = all.filter((id) => /flash-lite/.test(id)).sort((a, b) => version(b) - version(a));
-      chainCache = { key: apiKey, list: [...flash, ...lite] };
-    }
-    stable = chainCache.list;
-  } catch {
-    /* liste alınamadı: takma adlar */
-  }
-  return [...new Set([model, ...stable.slice(0, 3), ...FALLBACKS])];
+/** Yoğun, sınırı dolmuş ya da sessiz kalan model bir süre sona alınır: her soruda aynı bekleme yaşanmasın. */
+const COOL_KEY = "defter.gemini.cooldown";
+const cool = new Map<string, number>(loadMap(COOL_KEY));
+function rest(model: string, ms: number): void {
+  cool.set(model, Date.now() + ms);
+  saveMap(COOL_KEY, cool);
 }
-const busy = (e: unknown) => e instanceof GeminiError && (e.status === 500 || e.status === 503 || e.status === 504);
+const resting = (model: string) => (cool.get(model) ?? 0) > Date.now();
+
+function restAfter(model: string, e: GeminiError): void {
+  if (e.status === 429) rest(model, /per.?day/i.test(e.message) ? 3_600_000 : Math.max(e.retryAfter, 60) * 1000);
+  else if (e.status === 404) rest(model, 86_400_000);
+  else rest(model, 180_000);
+}
+
+/** Denenecek sıra: seçilen model, sonra yedekler; dinlenen modeller sona. */
+export function modelOrder(model: string): string[] {
+  const all = [...new Set([model, ...BACKUPS])];
+  return [...all.filter((m) => !resting(m)), ...all.filter(resting)];
+}
+
+/** Bu kadar sürede ilk kelime gelmezse yedek de başlar. Pro uzun düşünür, uzun belge geç okunur: onlara daha çok süre. */
+export const patience = (model: string, chars: number): number =>
+  (/lite/.test(model) ? 3500 : /pro|carbon|neon|hydrogen/.test(model) ? 15_000 : 4500) + Math.round(chars / 20);
+
+/** Hiç ses çıkmayan istek ve yarıda donan akış sonsuza dek beklenmez. */
+const SILENT_MS = 40_000;
+
+const switchable = (e: unknown): e is GeminiError => e instanceof GeminiError && (e.status >= 500 || e.status === 429 || e.status === 404);
 const wait = (ms: number, signal: AbortSignal) => new Promise<void>((resolve, reject) => {
   const t = setTimeout(resolve, ms);
-  signal.addEventListener("abort", () => (clearTimeout(t), reject(new DOMException("Durduruldu", "AbortError"))), { once: true });
+  signal.addEventListener("abort", () => (clearTimeout(t), reject(aborted())), { once: true });
 });
+const aborted = () => new DOMException("Durduruldu", "AbortError");
 
-/**
- * Gemini yoğunken (503 "overloaded") istek iki kez kısa beklemeyle yinelenir, olmazsa daha hafif modele geçilir.
- * Cevap başladıktan sonra yinelenmez (metin iki kez yazılmasın).
- */
-async function stream(model: string, apiKey: string, bodyFor: unknown | ((m: string) => unknown), signal: AbortSignal, onText: (t: string) => void, onModel?: (m: string) => void): Promise<AskResult> {
-  const body = (m: string) => JSON.stringify(typeof bodyFor === "function" ? (bodyFor as (m: string) => unknown)(m) : bodyFor);
-  let chain = [model];
-  let last: unknown;
-  // Cevap başladıysa yinelenmez (metin iki kez yazılmasın): hata, yazılan kısımla birlikte gösterilir.
-  let started = false;
-  const emit = (t: string) => {
-    started = true;
-    onText(t);
-  };
-  for (let i = 0; i < chain.length; i++) {
-    const m = chain[i];
-    // Seçilen model iki kez yinelenir; yedekler birer kez.
-    const delays = i === 0 ? [0, 1500, 4000] : [0];
-    while (delays.length) {
-      const delay = delays.shift()!;
-      if (delay) await wait(delay, signal);
-      try {
-        const res = await fetch(`${API}/models/${encodeURIComponent(m)}:streamGenerateContent?alt=sse`, {
-          method: "POST",
-          headers: { "content-type": "application/json", "x-goog-api-key": apiKey },
-          body: body(m),
-          signal,
-        });
-        if (!res.ok || !res.body) await fail(res);
-        if (m !== model) onModel?.(m);
-        return await read(res, emit);
-      } catch (e) {
-        if (started) throw e;
-        // Düşünme düzeyini tanımayan model: bir alt düzeye inip aynı modelle hemen yeniden dene (öğrenilen düzey saklanır).
-        if (thinkingRejected(e) && lowerThinking(m)) {
-          delays.unshift(0);
-          continue;
-        }
-        // Sınır dolu (429) ya da model yok (404): ücretsiz katmanda her modelin ayrı sınırı var, diğerine geç.
-        const switchable = e instanceof GeminiError && (e.status === 429 || e.status === 404);
-        if (!busy(e) && !switchable) throw e;
-        last = e;
-        console.warn(`Gemini ${m}: ${e instanceof GeminiError ? `${e.status} ${e.message}` : e}`);
-        if (switchable) break;
-      }
-    }
-    if (i === 0) chain = await fallbackChain(apiKey, model);
-  }
-  // Son çare: akışsız uç nokta (akışlı uç nokta tek başına yoğun olabiliyor).
-  for (const m of chain.slice(0, 2)) {
-    try {
-      const res = await fetch(`${API}/models/${encodeURIComponent(m)}:generateContent`, {
-        method: "POST",
-        headers: { "content-type": "application/json", "x-goog-api-key": apiKey },
-        body: body(m),
-        signal,
-      });
-      if (!res.ok) await fail(res);
-      const j = await res.text();
-      if (m !== model) onModel?.(m);
-      // Tek parça cevap, akıştaki biçimle aynı: "data:" satırı gibi okunur.
-      return await read(new Response(`data: ${j.replace(/\n/g, " ")}\n`), emit);
-    } catch (e) {
-      if (started || !busy(e)) throw e;
-      last = e;
-    }
-  }
-  throw last;
+interface StreamOptions {
+  signal: AbortSignal;
+  onText(t: string): void;
+  onModel?(m: string): void;
+  /** İstekteki metnin uzunluğu (yedeğe geçme süresi buna göre uzar). */
+  chars: number;
+  /** Uzun iş (ses kaydı): yedeğe geçme ve sessizlik süreleri. */
+  patience?: number;
+  silent?: number;
 }
 
-async function read(res: Response, onText: (t: string) => void): Promise<AskResult> {
+/** Tek modele tek istek; düşünme düzeyi reddedilirse aynı modelle bir alt düzeyde yinelenir. */
+async function attempt(model: string, apiKey: string, bodyFor: (m: string) => unknown, signal: AbortSignal, onText: (t: string) => void, silent: number): Promise<AskResult> {
+  const c = new AbortController();
+  const stop = () => c.abort();
+  if (signal.aborted) throw aborted();
+  signal.addEventListener("abort", stop, { once: true });
+  let timedOut = false;
+  let timer = 0 as unknown as ReturnType<typeof setTimeout>;
+  const alive = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => ((timedOut = true), c.abort()), silent);
+  };
+  try {
+    for (;;) {
+      alive();
+      const res = await fetch(`${API}/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-goog-api-key": apiKey },
+        body: JSON.stringify(bodyFor(model)),
+        signal: c.signal,
+      });
+      try {
+        if (!res.ok || !res.body) await fail(res);
+      } catch (e) {
+        if (thinkingRejected(e) && lowerThinking(model)) continue;
+        throw e;
+      }
+      return { ...(await read(res, onText, alive)), model };
+    }
+  } catch (e) {
+    if (timedOut) throw new GeminiError(504, "TIMEOUT", `${model} ${Math.round(silent / 1000)} saniye boyunca cevap göndermedi`);
+    throw e;
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener("abort", stop);
+  }
+}
+
+/** Modelleri yarıştırır. Cevap başladıktan sonra model değişmez (metin iki kez yazılmasın). */
+function race(models: string[], model: string, apiKey: string, bodyFor: (m: string) => unknown, o: StreamOptions): Promise<AskResult> {
+  return new Promise((resolve, reject) => {
+    const running = new Map<string, AbortController>();
+    let next = 0;
+    let winner = "";
+    let firstError: unknown;
+    let hedge: ReturnType<typeof setTimeout>;
+    const finish = (run: () => void) => {
+      clearTimeout(hedge);
+      o.signal.removeEventListener("abort", onAbort);
+      for (const c of running.values()) c.abort();
+      run();
+    };
+    const onAbort = () => finish(() => reject(aborted()));
+    const launch = () => {
+      clearTimeout(hedge);
+      if (next >= models.length) return;
+      const m = models[next++];
+      const c = new AbortController();
+      running.set(m, c);
+      const emit = (t: string) => {
+        if (winner && winner !== m) return;
+        if (!winner) {
+          winner = m;
+          clearTimeout(hedge);
+          for (const [other, oc] of running) {
+            if (other === m) continue;
+            // Önce başladığı hâlde sessiz kalan model bir süre sona alınır.
+            if (models.indexOf(other) < models.indexOf(m)) rest(other, 180_000);
+            oc.abort();
+          }
+          if (m !== model) o.onModel?.(m);
+        }
+        o.onText(t);
+      };
+      attempt(m, apiKey, bodyFor, c.signal, emit, o.silent ?? SILENT_MS).then(
+        (r) => {
+          if (!winner || winner === m) finish(() => resolve(r));
+        },
+        (e) => {
+          running.delete(m);
+          if (o.signal.aborted || (winner && winner !== m)) return;
+          if (winner === m) return finish(() => reject(e));
+          if (switchable(e)) restAfter(m, e);
+          // Seçilen modelin hatası gösterilir; yedeklerinki yalnızca denendi demektir.
+          if (firstError === undefined || m === model) firstError = e;
+          // Anahtar ya da istek hatalıysa diğer modeller de aynı cevabı verir.
+          if (!switchable(e) && m === model) return finish(() => reject(e));
+          if (next < models.length) launch();
+          else if (!running.size) finish(() => reject(firstError));
+        },
+      );
+      // Aynı anda en çok iki istek: kota boşa harcanmasın.
+      if (next < models.length && running.size < 2) hedge = setTimeout(launch, o.patience ?? patience(m, o.chars));
+    };
+    if (o.signal.aborted) return reject(aborted());
+    o.signal.addEventListener("abort", onAbort, { once: true });
+    launch();
+  });
+}
+
+async function stream(model: string, apiKey: string, bodyFor: (m: string) => unknown, o: StreamOptions): Promise<AskResult> {
+  let started = false;
+  const opts: StreamOptions = { ...o, onText: (t) => ((started = true), o.onText(t)) };
+  try {
+    return await race(modelOrder(model), model, apiKey, bodyFor, opts);
+  } catch (e) {
+    // Hepsi o an yoğunsa (5xx) kısa bir aradan sonra bir tur daha; sınır dolduysa beklemek işe yaramaz.
+    if (started || !(e instanceof GeminiError) || e.status < 500 || e.reason === "TIMEOUT") throw e;
+    await wait(1500, o.signal);
+    return race(modelOrder(model), model, apiKey, bodyFor, opts);
+  }
+}
+
+async function read(res: Response, onText: (t: string) => void, alive: () => void): Promise<AskResult> {
   const reader = res.body!.pipeThrough(new TextDecoderStream()).getReader();
   let buf = "";
   let text = "";
@@ -139,6 +207,7 @@ async function read(res: Response, onText: (t: string) => void): Promise<AskResu
   let usage: AskResult["usage"];
   for (;;) {
     const { value, done } = await reader.read();
+    alive();
     if (done) buf += "\n";
     else buf += value;
     let nl: number;
@@ -189,8 +258,9 @@ export async function ask(o: AskBase, apiKey: string, model: string): Promise<As
   const system = { parts: [{ text: o.system ?? SYSTEM }] };
   // Gövde modele göre kurulur: yedek modele geçince düşünme ayarı da o modele uyar.
   const body = (m: string) => ({ systemInstruction: system, contents, generationConfig: { maxOutputTokens: 16000, ...thinkingFor(m) } });
-  const notice = (m: string) => o.onNotice?.(`${model} yoğundu; bu cevap ${m} ile verildi.`);
-  return stream(model, apiKey, body, o.signal, o.onText, notice);
+  const notice = (m: string) => o.onNotice?.(`${model} şu an yavaş ya da dolu; bu cevap ${m} ile verildi.`);
+  const chars = contents.reduce((n, c) => n + c.parts.reduce((k, p) => k + ("text" in p ? p.text.length : 0), 0), 0);
+  return stream(model, apiKey, body, { signal: o.signal, onText: o.onText, onModel: notice, chars });
 }
 
 // ---------- Düşünme ayarı ----------
@@ -198,28 +268,39 @@ export async function ask(o: AskBase, apiKey: string, model: string): Promise<As
 /**
  * Flash modelleri varsayılan olarak cevaptan önce uzun düşünür; ders sorusu için en kısa düşünme yeter ve
  * ilk kelime birkaç saniye erken gelir. Düzeyler modele göre değişir ve bazı modeller bazılarını reddeder (400):
- * o zaman bir alt seçeneğe inilir ve model için öğrenilen seçenek oturum boyunca saklanır.
+ * o zaman bir alt seçeneğe inilir ve model için öğrenilen seçenek saklanır.
  *  - Flash-Lite: zaten az düşünür (varsayılan minimal/kapalı); ayar gönderilmez, "low" onu yavaşlatırdı.
- *  - 2.5 Flash: bütçe 0 (düşünme kapalı).
- *  - Diğer Flash'lar ve takma adlar: minimal → low → ayarsız.
- *  - Pro: low → ayarsız (Pro'da düşünme kapanmaz).
+ *  - 2.5 Flash: bütçe 0 (düşünme kapalı); yeni Flash-Lite'a yönlendirildiyse minimal.
+ *  - 3.6 ve öncesi Flash, Helium: minimal → low → ayarsız.
+ *  - 3.7+ Flash, 4 serisi, Pro ve güncel takma adlar: minimal yok; low → ayarsız.
  */
 type Thinking = { thinkingConfig?: { thinkingLevel?: "minimal" | "low"; thinkingBudget?: number } };
-const LADDER: Record<string, Thinking[]> = {
-  lite: [{}],
-  "2.5-flash": [{ thinkingConfig: { thinkingBudget: 0 } }, { thinkingConfig: { thinkingLevel: "low" } }, {}],
-  flash: [{ thinkingConfig: { thinkingLevel: "minimal" } }, { thinkingConfig: { thinkingLevel: "low" } }, {}],
-  pro: [{ thinkingConfig: { thinkingLevel: "low" } }, {}],
-};
-const ladderOf = (model: string) =>
-  /lite/.test(model) ? LADDER.lite : /gemini-2\.5-flash/.test(model) ? LADDER["2.5-flash"] : /pro/.test(model) ? LADDER.pro : /flash|latest/.test(model) || version(model) >= 3 ? LADDER.flash : [{}];
-const STEP_KEY = "defter.gemini.thinking";
-const step = new Map<string, number>(load());
-function load(): [string, number][] {
+const NONE: Thinking = {};
+const MINIMAL: Thinking = { thinkingConfig: { thinkingLevel: "minimal" } };
+const LOW: Thinking = { thinkingConfig: { thinkingLevel: "low" } };
+function ladderOf(model: string): Thinking[] {
+  if (/lite/.test(model)) return [NONE];
+  if (/gemini-2\.5-flash/.test(model)) return [{ thinkingConfig: { thinkingBudget: 0 } }, MINIMAL, NONE];
+  if (/helium/.test(model)) return [MINIMAL, LOW, NONE];
+  const v = version(model);
+  if (/flash/.test(model) && v >= 3 && v < 3.7) return [MINIMAL, LOW, NONE];
+  return /pro|latest/.test(model) || v >= 3 ? [LOW, NONE] : [NONE];
+}
+const STEP_KEY = "defter.gemini.thinking2";
+const step = new Map<string, number>(loadMap(STEP_KEY));
+
+function loadMap(key: string): [string, number][] {
   try {
-    return Object.entries(JSON.parse(localStorage.getItem(STEP_KEY) ?? "{}") as Record<string, number>);
+    return Object.entries(JSON.parse(localStorage.getItem(key) ?? "{}") as Record<string, number>);
   } catch {
     return [];
+  }
+}
+function saveMap(key: string, map: Map<string, number>): void {
+  try {
+    localStorage.setItem(key, JSON.stringify(Object.fromEntries(map)));
+  } catch {
+    /* gizli pencere: yalnız bu oturumda hatırlanır */
   }
 }
 
@@ -233,11 +314,7 @@ function lowerThinking(model: string): boolean {
   const i = step.get(model) ?? 0;
   if (i >= ladderOf(model).length - 1) return false;
   step.set(model, i + 1);
-  try {
-    localStorage.setItem(STEP_KEY, JSON.stringify(Object.fromEntries(step)));
-  } catch {
-    /* gizli pencere: yalnız bu oturumda hatırlanır */
-  }
+  saveMap(STEP_KEY, step);
   return true;
 }
 
@@ -249,7 +326,7 @@ export async function listModels(apiKey: string): Promise<{ id: string; label: s
   if (!res.ok) await fail(res);
   const j = (await res.json()) as { models?: { name: string; displayName?: string; supportedGenerationMethods?: string[] }[] };
   return (j.models ?? [])
-    .filter((m) => m.supportedGenerationMethods?.includes("generateContent") && /gemini/.test(m.name) && !/embedding|image|tts|audio|live|veo|imagen|robotics|computer/.test(m.name))
+    .filter((m) => m.supportedGenerationMethods?.includes("generateContent") && /gemini/.test(m.name) && !/embedding|image|tts|audio|live|veo|imagen|robotics|computer|omni|banana|transcribe|customtools/.test(m.name))
     .map((m) => ({ id: m.name.replace(/^models\//, ""), label: m.displayName ?? m.name }))
     .reverse();
 }
@@ -259,11 +336,11 @@ export async function transcribe(blob: Blob, mime: string, apiKey: string, model
   const bytes = new Uint8Array(await blob.arrayBuffer());
   let bin = "";
   for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  const r = await stream(model, apiKey, {
+  const r = await stream(model, apiKey, () => ({
     systemInstruction: { parts: [{ text: "Bir üniversite dersinin ses kaydını yazıya dök. Her konuşma parçasını ayrı satıra [dk:sn] zaman damgasıyla yaz, örnek: [03:15] metin. Yalnızca konuşulanı yaz; özet, başlık ya da açıklama ekleme. Anlaşılmayan yer için [anlaşılmıyor] yaz." }] },
     contents: [{ role: "user", parts: [{ inline_data: { mime_type: mime.split(";")[0], data: btoa(bin) } }, { text: "Bu kaydı yazıya dök." }] }],
     generationConfig: { maxOutputTokens: 32000 },
-  }, signal, () => {});
+  }), { signal, onText: () => {}, chars: 0, patience: 45_000, silent: 180_000 });
   return parseStamped(r.text);
 }
 
@@ -297,7 +374,7 @@ export function friendlyError(err: unknown): { title: string; text: string } {
     if (err.status >= 500) {
       return {
         title: "Gemini şu an yoğun",
-        text: `Google ${err.status} döndürdü${err.message ? ` („${err.message.slice(0, 160)}")` : ""}. Üç kez ve daha hafif modellerle denendi. Biraz sonra yeniden dene ya da Ayarlar > AI'dan başka bir model seç.`,
+        text: `Google ${err.status} döndürdü${err.message ? ` („${err.message.slice(0, 160)}")` : ""}. Diğer Gemini modelleri de denendi. Biraz sonra yeniden dene ya da Ayarlar > AI'dan başka bir model seç.`,
       };
     }
     return { title: "AI cevap veremedi", text: `Gemini ${err.status} hatası döndürdü${err.message ? ` („${err.message.slice(0, 160)}")` : ""}. Biraz sonra yeniden dene.` };

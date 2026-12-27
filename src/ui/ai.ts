@@ -16,13 +16,15 @@ export interface AiActions {
   pickArea(): void;
   /** Görüntü gönderebilen sağlayıcı mı (Claude, OpenAI, Gemini). */
   vision(): boolean;
-  /** AI'yı kapat (İşaretler paneli önceki haline döner). */
+  /** AI'yı kapat (sayfa tüm genişliği kullanır). */
   close?(): void;
   /** AI penceresini tam ekran yap / eski haline getir. */
   fullscreen?(on: boolean): void;
   settings(): AiSettings;
   /** Kapsamın metni; olmazsa nedeni. */
-  context(scope: Scope, withImage: boolean | "later"): Promise<AiContext | { error: string }>;
+  context(scope: Scope, withImage: boolean): Promise<AiContext | { error: string }>;
+  /** Sayfanın görüntüsü (Sor'dan önce, soru yazılırken hazırlanır). */
+  image(page: number): Promise<AiContext["image"]>;
   counts(): { selection: boolean; hl2: number; hl4: number };
   /** Kaynak etiketinin üstüne gelince sayfadaki dayanak metni göster / gizle. */
   citeHover(c: Cite | null): void;
@@ -51,7 +53,7 @@ const DEVICE_MAX_CHARS = 6000;
 const SCOPES: [Scope, string][] = [["selection", "Seçim"], ["area", "Alan"], ["page", "Bu sayfa"], ["section", "Bölüm"], ["highlights", "Vurgularım"]];
 
 /**
- * AI paneli: ayrı bir sohbet ekranı değil, İşaretler'in yanında bir sekme.
+ * AI paneli: belgenin sağında açılan sohbet sütunu.
  * Gönderilecek metin ve karakter sayısı her istekte Sor düğmesinin altında görünür; kullanıcı göndermeden kırpabilir.
  */
 export class AiPanel {
@@ -74,6 +76,7 @@ export class AiPanel {
   private edited = false;
   private history: SavedTurn[] = [];
   private historyLoaded = false;
+  private historyReady: Promise<void> = Promise.resolve();
   private spent = 0;
   private spentEl: HTMLElement;
   private abort: AbortController | null = null;
@@ -93,7 +96,11 @@ export class AiPanel {
       void this.loadPreview();
     } }, icon("image"));
     this.input = h("textarea", { class: "cm-ai__input", rows: 1, placeholder: "Bu belgeye sor…", "aria-label": "AI'ya sor" });
-    this.input.addEventListener("input", () => this.growInput());
+    this.input.addEventListener("input", () => {
+      this.growInput();
+      // Soru yazılırken görüntü hazırlanır (yalnızca bu cihazda): Enter'a basınca istek hemen gider.
+      if (this.ctx?.imageLater) void this.pageImage(this.ctx.pages[0].page);
+    });
     this.input.addEventListener("keydown", (e) => {
       e.stopPropagation();
       if (e.key === "Enter" && !e.shiftKey) (e.preventDefault(), this.submit());
@@ -157,7 +164,7 @@ export class AiPanel {
     void this.loadPreview();
     if (!this.historyLoaded) {
       this.historyLoaded = true;
-      void this.actions.loadHistory().then((turns) => {
+      this.historyReady = this.actions.loadHistory().catch(() => []).then((turns) => {
         if (!turns.length || this.history.length) return;
         this.history = turns;
         this.list.replaceChildren();
@@ -227,15 +234,20 @@ export class AiPanel {
 
   /** Sayfa değişince "Bu sayfa" kapsamı da değişir. */
   pageChanged(): void {
-    if (!(this.scope === "page" || this.scope === "section") || this.abort) return;
+    if (!(this.scope === "page" || this.scope === "section")) return;
+    // Cevap yazılırken sayfa değişti: kapsam cevap bitince tazelenir (yoksa sonraki soru eski sayfayla giderdi).
+    if (this.abort) return void (this.stale = true);
     // Kaydırırken her sayfada değil, durunca: bölüm kapsamında onlarca sayfanın metni okunur.
     clearTimeout(this.pageTimer);
     this.pageTimer = window.setTimeout(() => void this.loadPreview(), 250);
   }
   private pageTimer = 0;
+  private stale = false;
 
   selectionChanged(): void {
-    if (this.scope === "selection" && !this.abort) void this.loadPreview();
+    if (this.scope !== "selection") return;
+    if (this.abort) this.stale = true;
+    else void this.loadPreview();
   }
 
   private setScope(s: Scope): void {
@@ -309,10 +321,18 @@ export class AiPanel {
     );
   }
 
-  private async loadPreview(): Promise<void> {
+  private loadPreview(): Promise<void> {
+    clearTimeout(this.pageTimer);
+    this.pageTimer = 0;
+    this.stale = false;
+    return (this.loading = this.readPreview());
+  }
+  private loading: Promise<void> = Promise.resolve();
+
+  private async readPreview(): Promise<void> {
     const run = ++this.previewRun;
     this.sentLine.textContent = "Gönderilecek metin hazırlanıyor…";
-    const ctx = await this.actions.context(this.scope, this.withImage && "later");
+    const ctx = await this.actions.context(this.scope, this.withImage);
     if (run !== this.previewRun) return;
     if ("error" in ctx) {
       this.ctx = null;
@@ -356,12 +376,54 @@ export class AiPanel {
       this.input.focus();
       return;
     }
-    this.input.value = "";
     void this.run(q, this.scope, true);
   }
 
   private stop(): void {
     this.abort?.abort();
+  }
+
+  /** Son hazırlanan sayfa görüntüsü: aynı sayfaya ikinci soruda yeniden çizilmez. */
+  private drawn: { page: number; image: Promise<AiContext["image"]> } | null = null;
+  private pageImage(page: number): Promise<AiContext["image"]> {
+    if (this.drawn?.page !== page) this.drawn = { page, image: this.actions.image(page).catch(() => undefined) };
+    return this.drawn.image;
+  }
+
+  /** Gönderilecek kapsam, görüntüsüyle birlikte; olmazsa nedeni. */
+  private async requestContext(s: AiSettings, scope: Scope, useCurrent: boolean): Promise<AiContext | { error: string }> {
+    let ctx: AiContext | { error: string } | null;
+    if (useCurrent || scope === this.scope) {
+      // Sayfa yeni değiştiyse ya da önizleme sürüyorsa önce o bitsin: metin ve görüntü aynı sayfanın olsun.
+      if (this.pageTimer) void this.loadPreview();
+      await this.loading;
+      ctx = this.outgoing();
+    } else ctx = await this.actions.context(scope, this.withImage);
+    if (!ctx) return { error: "Bu kapsamda gönderilecek metin yok. Başka bir kapsam seç." };
+    if ("error" in ctx) return ctx;
+    if (s.mode === "device" && contextChars(ctx) > DEVICE_MAX_CHARS) {
+      return { error: `Cihazdaki model en fazla ${num(DEVICE_MAX_CHARS)} karakter okuyabilir; bu kapsam ${num(contextChars(ctx))}. Seçim ya da Bu sayfa kapsamını kullan, ya da metni kırp.` };
+    }
+    return ctx.imageLater ? { ...ctx, image: await this.pageImage(ctx.pages[0].page), imageLater: false } : ctx;
+  }
+
+  private finishRun(): void {
+    this.abort = null;
+    this.sendBtn.replaceChildren(icon("send"));
+    this.sendBtn.setAttribute("aria-label", "Sor (Enter)");
+    this.sendBtn.title = "Sor (Enter)";
+    this.sendBtn.classList.remove("is-stop");
+    if (this.stale) void this.loadPreview();
+  }
+
+  /** Yeni metin görünür kalır; soru balonu en üste gelince kaydırma durur ki cevap baştan okunabilsin. */
+  private follow(turn: HTMLElement, draw: () => void): void {
+    const l = this.list;
+    const near = l.scrollHeight - l.scrollTop - l.clientHeight < 80;
+    draw();
+    if (!near) return;
+    const top = turn.getBoundingClientRect().top - l.getBoundingClientRect().top + l.scrollTop - 12;
+    l.scrollTop = Math.min(l.scrollHeight - l.clientHeight, top);
   }
 
   private async run(question: string, scope: Scope, useCurrent = false): Promise<void> {
@@ -372,45 +434,41 @@ export class AiPanel {
       this.actions.openSettings();
       return;
     }
-    let ctx: AiContext | null;
-    if (useCurrent || scope === this.scope) {
-      ctx = this.outgoing();
-    } else {
-      const c = await this.actions.context(scope, this.withImage);
-      if ("error" in c) {
-        toast(c.error);
-        return;
-      }
-      ctx = c;
+    if (useCurrent) {
+      this.input.value = "";
+      this.growInput();
     }
-    if (!ctx) {
-      toast("Bu kapsamda gönderilecek metin yok. Başka bir kapsam seç.");
-      return;
-    }
-    if (ctx.imageLater && !ctx.image) {
-      // Önizlemede çizilmeyen sayfa görüntüsü şimdi hazırlanır (kırpılmış metin korunur).
-      const full = await this.actions.context(scope, true);
-      ctx = { ...ctx, image: "error" in full ? undefined : full.image, imageLater: false };
-    }
-    if (s.mode === "device" && contextChars(ctx) > DEVICE_MAX_CHARS) {
-      toast(`Cihazdaki model en fazla ${num(DEVICE_MAX_CHARS)} karakter okuyabilir; bu kapsam ${num(contextChars(ctx))}. Seçim ya da Bu sayfa kapsamını kullan, ya da metni kırp.`, undefined, 7000);
-      return;
-    }
-    // İlk soruda boş durum (öneriler) kalkar; öneriler başlıktaki şimşek menüsünde kalır.
-    if (this.list.querySelector(".cm-ai__turn") === null) this.list.replaceChildren();
-
-    const turn = h("div", { class: "cm-ai__turn" },
-      this.question(question, `${ctx.label} · ${num(contextChars(ctx))} karakter${ctx.image || ctx.imageLater ? " + görüntü" : ""}`, scope === "area" ? ctx.image?.thumb : undefined));
-    const answer = h("div", { class: "cm-ai__a" }, h("p", { class: "cm-ai__thinking", "aria-label": "Düşünüyor" }, h("i"), h("i"), h("i")));
-    turn.append(answer);
-    this.list.append(turn);
-    turn.scrollIntoView({ block: "end" });
-
-    this.abort = new AbortController();
+    // Soru, metin ve görüntü hazırlanmadan önce hemen görünür; ikinci tıklama da ikinci isteği başlatmaz.
+    const abort = new AbortController();
+    this.abort = abort;
     this.sendBtn.replaceChildren(icon("stop"));
     this.sendBtn.setAttribute("aria-label", "Durdur (Esc)");
     this.sendBtn.title = "Durdur (Esc)";
     this.sendBtn.classList.add("is-stop");
+    // Kayıtlı sohbet daha yükleniyorsa beklenir: yoksa yeni tur eskilerin üstüne yazılırdı.
+    await this.historyReady;
+    // İlk soruda boş durum (öneriler) kalkar; öneriler başlıktaki şimşek menüsünde kalır.
+    if (this.list.querySelector(".cm-ai__turn") === null) this.list.replaceChildren();
+    const bubble = this.question(question, "hazırlanıyor");
+    const answer = h("div", { class: "cm-ai__a" }, h("p", { class: "cm-ai__thinking", "aria-label": "Düşünüyor" }, h("i"), h("i"), h("i")));
+    const turn = h("div", { class: "cm-ai__turn" }, bubble, answer);
+    this.list.append(turn);
+    turn.scrollIntoView({ block: "end" });
+
+    const ctx = await this.requestContext(s, scope, useCurrent).catch((e: unknown) => ({ error: `Sayfa hazırlanamadı: ${e instanceof Error ? e.message : String(e)}` }));
+    if ("error" in ctx || abort.signal.aborted) {
+      turn.remove();
+      if (this.list.querySelector(".cm-ai__turn") === null) this.renderEmpty();
+      if (useCurrent && !this.input.value) {
+        // Yazılan soru kaybolmasın.
+        this.input.value = question;
+        this.growInput();
+      }
+      if ("error" in ctx) toast(ctx.error, undefined, 6000);
+      this.finishRun();
+      return;
+    }
+    bubble.replaceWith(this.question(question, `${ctx.label} · ${num(contextChars(ctx))} karakter${ctx.image ? " + görüntü" : ""}`, scope === "area" ? ctx.image?.thumb : undefined));
     let text = "";
     let frame = 0;
     const t0 = performance.now();
@@ -422,7 +480,7 @@ export class AiPanel {
         ctx,
         question,
         image: ctx.image ? { base64: ctx.image.base64, mediaType: ctx.image.mediaType } : undefined,
-        signal: this.abort.signal,
+        signal: abort.signal,
         // Cevap parça parça gelir; her parçada baştan çizmek uzun cevapta arayüzü kasar: en çok ~12 kez/sn çizilir.
         onText: (d) => {
           text += d;
@@ -430,7 +488,7 @@ export class AiPanel {
           if (frame) return;
           frame = window.setTimeout(() => {
             frame = 0;
-            this.renderAnswer(answer, text, false);
+            this.follow(turn, () => this.renderAnswer(answer, text, false));
           }, text.length < 400 ? 30 : 80);
         },
         onNotice: (t) => turn.append(h("p", { class: "cm-ai__usage", text: t })),
@@ -444,18 +502,20 @@ export class AiPanel {
         },
       });
       clearTimeout(frame);
-      if (res.stop === "refusal" && !res.text.trim()) {
+      const by = res.model ?? model;
+      if (!res.text.trim()) {
+        // Boş cevap (içerik kuralı, alıntı kesintisi ya da yalnızca düşünme): boş balon yerine nedeni söylenir.
         this.renderError(answer, { title: "AI bu isteği cevaplamadı", text: "Soruyu ya da kapsamı değiştirip yeniden dene." });
       } else {
-        this.renderAnswer(answer, res.text, true);
-        const saved: SavedTurn = { question, answer: res.text, label: ctx.label, chars: contextChars(ctx), at: Date.now(), model, usage: res.usage };
+        this.follow(turn, () => this.renderAnswer(answer, res.text, true));
+        const saved: SavedTurn = { question, answer: res.text, label: ctx.label, chars: contextChars(ctx), at: Date.now(), model: by, usage: res.usage };
         this.history.push(saved);
         this.actions.saveHistory(this.history);
         if (res.usage) {
-          this.spent += estimateCost(model, res.usage) ?? 0;
+          this.spent += estimateCost(by, res.usage) ?? 0;
           this.spentEl.textContent = this.spent ? formatCost(this.spent) : "";
         }
-        turn.append(h("div", { class: "cm-ai__foot" }, this.answerActions(res.text, question, scope), this.meta(model, res.usage, { first, total: performance.now() - t0 })));
+        turn.append(h("div", { class: "cm-ai__foot" }, this.answerActions(res.text, question, scope), this.meta(by, res.usage, { first, total: performance.now() - t0 })));
         if (question === CARD_PROMPT) {
           const n = this.actions.suggestCards(res.text);
           if (!n) answer.append(h("p", { class: "cm-muted", text: "Cevapta kart biçimi bulunamadı; yeniden üretmeyi dene." }));
@@ -470,11 +530,7 @@ export class AiPanel {
       this.renderError(answer, await client.friendlyError(s, err), !!text);
       if (text) turn.append(h("div", { class: "cm-ai__foot" }, this.answerActions(text, question, scope)));
     } finally {
-      this.abort = null;
-      this.sendBtn.replaceChildren(icon("send"));
-      this.sendBtn.setAttribute("aria-label", "Sor (Enter)");
-      this.sendBtn.title = "Sor (Enter)";
-      this.sendBtn.classList.remove("is-stop");
+      this.finishRun();
     }
   }
 

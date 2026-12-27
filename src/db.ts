@@ -242,7 +242,11 @@ function migrateAi(saved: unknown): Settings["ai"] {
     };
   }
   const { apiKey: _k, model: _m, ...rest } = old;
-  return { ...d, ...rest, keys: { ...d.keys, ...old.keys }, models: { ...d.models, ...old.models } } as Settings["ai"];
+  const models = { ...d.models, ...old.models };
+  // Bir kez: uygulamanın kendi seçtiği büyük Flash modelleri ücretsiz katmanda sık sık cevapsız kalıyor; hızlı modele geçilir.
+  // Sonradan elle seçilen model korunur (ayar "rev" ile kaydedilir).
+  if (!old.rev && /^gemini-(flash-latest|[23](\.\d)?-flash)$/.test(models.gemini)) models.gemini = d.models.gemini;
+  return { ...d, ...rest, rev: 1, keys: { ...d.keys, ...old.keys }, models } as Settings["ai"];
 }
 
 export async function recordingsFor(fileHash: string): Promise<Recording[]> {

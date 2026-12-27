@@ -101,8 +101,20 @@ export async function loadOutline(doc: PDFDocumentProxy): Promise<OutlineItem[]>
   return walk(raw as Raw[]);
 }
 
-/** Dosya başına sayfa metni önbelleği: arama için. */
-export async function pageText(doc: PDFDocumentProxy, index: number): Promise<string> {
+/** Dosya başına sayfa metni önbelleği (arama, AI kapsamı): PDF metni belge açıkken değişmez. */
+const textCache = new WeakMap<PDFDocumentProxy, Map<number, Promise<string>>>();
+export function pageText(doc: PDFDocumentProxy, index: number): Promise<string> {
+  let pages = textCache.get(doc);
+  if (!pages) textCache.set(doc, (pages = new Map()));
+  let text = pages.get(index);
+  if (!text) {
+    pages.set(index, (text = readText(doc, index)));
+    text.catch(() => pages.delete(index));
+  }
+  return text;
+}
+
+async function readText(doc: PDFDocumentProxy, index: number): Promise<string> {
   const page = await doc.getPage(index + 1);
   const tc = await page.getTextContent();
   return tc.items.map((it) => ("str" in it ? it.str + (it.hasEOL ? "\n" : "") : "")).join("");

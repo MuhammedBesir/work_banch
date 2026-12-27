@@ -53,16 +53,14 @@ test("Gemini: anahtarla kur, modelleri yükle, sayfayı özetlet", async ({ page
   expect(errors).toEqual([]);
 });
 
-test("Gemini yoğunken (503) yeniden dener ve daha hafif modele geçer", async ({ page, browserName }) => {
+test("Gemini yoğunken (503) beklemeden hızlı modele geçer; sonraki soru doğrudan ona gider", async ({ page, browserName }) => {
   test.skip(browserName !== "chromium", "ağ taklidi bir tarayıcıda yeterli");
   test.setTimeout(60_000);
   const calls: string[] = [];
-  await page.route("https://generativelanguage.googleapis.com/v1beta/models?*", (route) =>
-    route.fulfill({ json: { models: ["gemini-3-flash-preview", "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.5-pro"].map((id) => ({ name: `models/${id}`, supportedGenerationMethods: ["generateContent"] })) } }));
   await page.route("https://generativelanguage.googleapis.com/v1beta/models/*:streamGenerateContent*", async (route) => {
     const model = /models\/([^:]+):/.exec(route.request().url())![1];
     calls.push(model);
-    if (model === "gemini-pro-latest" || model === "gemini-flash-latest") {
+    if (model === "gemini-pro-latest") {
       await route.fulfill({ status: 503, json: { error: { code: 503, message: "The model is overloaded. Please try again later.", status: "UNAVAILABLE" } } });
       return;
     }
@@ -84,17 +82,55 @@ test("Gemini yoğunken (503) yeniden dener ve daha hafif modele geçer", async (
   await page.keyboard.press("Control+j");
   await page.getByRole("button", { name: "Bu sayfayı özetle" }).click();
   await expect(page.locator(".cm-ai")).toContainText("Yedek modelden cevap.", { timeout: 20_000 });
-  // Önizleme ve takma ad değil, hesabın kararlı Flash modeli seçilir.
-  await expect(page.locator(".cm-ai")).toContainText("gemini-pro-latest yoğundu; bu cevap gemini-2.5-flash ile verildi.");
-  expect(calls).toEqual(["gemini-pro-latest", "gemini-pro-latest", "gemini-pro-latest", "gemini-2.5-flash"]);
+  await expect(page.locator(".cm-ai")).toContainText("bu cevap gemini-flash-lite-latest ile verildi.");
+  expect(calls).toEqual(["gemini-pro-latest", "gemini-flash-lite-latest"]);
+  await page.locator(".cm-ai__input").fill("Bir daha");
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".cm-ai__foot")).toHaveCount(2);
+  expect(calls).toEqual(["gemini-pro-latest", "gemini-flash-lite-latest", "gemini-flash-lite-latest"]);
 });
 
-async function setupGemini(page: import("@playwright/test").Page): Promise<void> {
+test("AI: cevap yazılırken sayfa değişirse sonraki soru yeni sayfayla gider; çift tıklama tek istek; soru hemen görünür", async ({ page, browserName }) => {
+  test.skip(browserName !== "chromium", "ağ taklidi bir tarayıcıda yeterli");
+  const sent: string[] = [];
+  let release = () => {};
+  const gate = new Promise<void>((res) => (release = res));
+  await page.route("https://generativelanguage.googleapis.com/v1beta/models/*:streamGenerateContent*", async (route) => {
+    sent.push((route.request().postDataJSON() as { contents: { parts: { text?: string }[] }[] }).contents.at(-1)!.parts.at(-1)!.text!);
+    if (sent.length === 1) await gate;
+    await route.fulfill({ headers: { "content-type": "text/event-stream" }, body: sse("Cevap.") });
+  });
+  await openSample(page);
+  await setupGemini(page);
+  await page.locator(".cm-stage").focus();
+  await page.keyboard.press("Control+j");
+  await page.getByRole("button", { name: "Bu sayfayı özetle" }).evaluate((b: HTMLElement) => (b.click(), b.click()));
+  await expect(page.locator(".cm-ai__q")).toHaveCount(1);
+  await expect.poll(() => sent.length).toBe(1);
+  expect(sent[0]).toContain('<sayfa no="1">');
+  await page.locator('.cm-page[data-page="1"]').evaluate((e) => e.scrollIntoView({ block: "start" }));
+  await page.waitForTimeout(400);
+  release();
+  await expect(page.locator(".cm-ai__foot")).toHaveCount(1);
+  await expect(page.locator(".cm-ai__sent")).toContainText("sayfa 2");
+  await page.locator(".cm-ai__input").fill("Bu ne?");
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".cm-ai__foot")).toHaveCount(2);
+  expect(sent).toHaveLength(2);
+  expect(sent[1]).toContain('<sayfa no="2">');
+});
+
+async function setupGemini(page: import("@playwright/test").Page, model = ""): Promise<void> {
   await page.locator(".cm-bar__file").click();
   await page.getByRole("menuitem", { name: "Ayarlar" }).click();
   await page.locator(".cm-dialog").getByRole("button", { name: /AI'yı aç|AI ayarları|Değiştir/ }).first().click();
   await page.getByRole("radio", { name: /Gemini/ }).click();
   await page.getByLabel("Google Gemini API anahtarı").fill("AIzaSyTEST_test_test_test_test_1234567");
+  if (model) {
+    await page.route("https://generativelanguage.googleapis.com/v1beta/models?*", (route) => route.fulfill({ json: { models: [{ name: `models/${model}`, supportedGenerationMethods: ["generateContent"] }] } }));
+    await page.getByRole("button", { name: "Anahtarı dene ve modelleri yükle" }).click();
+    await page.getByLabel("Model").selectOption(model);
+  }
   await page.getByRole("button", { name: "Kaydet" }).last().click();
   await page.keyboard.press("Escape");
 }
@@ -233,7 +269,7 @@ test("Gemini: düşünme düzeyi reddedilince iner; Markdown işaretleri görün
     });
   });
   await openSample(page);
-  await setupGemini(page);
+  await setupGemini(page, "gemini-3.6-flash");
   await page.locator(".cm-stage").focus();
   await page.keyboard.press("Control+j");
   // Önizleme sayfa görüntüsünü çizmez ama gideceğini söyler.
