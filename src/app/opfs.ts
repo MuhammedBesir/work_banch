@@ -125,15 +125,23 @@ export async function copiesUsage(): Promise<{ count: number; bytes: number }> {
   return { count, bytes };
 }
 
-export async function deleteAllCopies(): Promise<void> {
+/** `keep`: korunacak dosyalar (not defterleri: tek nüshaları bu kopyadır). */
+export async function deleteAllCopies(keep: ReadonlySet<string> = new Set()): Promise<void> {
   try {
-    const root = await navigator.storage?.getDirectory?.();
-    await root?.removeEntry(DIR, { recursive: true });
+    if (!keep.size) {
+      const root = await navigator.storage?.getDirectory?.();
+      await root?.removeEntry(DIR, { recursive: true });
+    } else {
+      const d = await dir();
+      const names: string[] = [];
+      if (d) for await (const f of (d as Dir & { values(): AsyncIterable<FileSystemHandle> }).values()) names.push(f.name);
+      for (const n of names) if (!keep.has(n.replace(/\.pdf$/, ""))) await d!.removeEntry(n);
+    }
   } catch {
     /* yoksa sorun değil */
   }
   try {
-    for (const k of await db.metaKeys(IDB)) await db.deleteMeta(k);
+    for (const k of await db.metaKeys(IDB)) if (!keep.has(k.slice(IDB.length))) await db.deleteMeta(k);
   } catch {
     /* yoksa sorun değil */
   }

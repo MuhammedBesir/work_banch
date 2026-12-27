@@ -60,6 +60,8 @@ button.cm-bar__file { display: block; min-height: 22px; line-height: 18px; paddi
 .cm-hlrect.is-flash { animation: cm-flash 900ms ease-out 1 forwards; outline: 2px solid transparent; outline-offset: 1px; }
 .cm-hlrect.is-focus { outline: 2px solid var(--focus); outline-offset: 1px; }
 .cm-page .cm-margin { left: -22px; margin: 0; position: absolute; }
+/* Notu olan vurgu: kenar işaretinin yanında küçük bir nokta. */
+.cm-notedot { position: absolute; left: -31px; width: 5px; height: 5px; margin-top: 3px; border-radius: 50%; background: var(--ink-muted); }
 .cm-page .cm-mk--1 { background: var(--sheet-mark-1); } .cm-page .cm-mk--2 { background: var(--sheet-mark-2); }
 .cm-page .cm-mk--3 { background: var(--sheet-mark-3); } .cm-page .cm-mk--4 { background: var(--sheet-mark-4); }
 /* Kenar işareti sayfanın dışında, masa üstünde durur: koyu temada panel tonları okunur. */

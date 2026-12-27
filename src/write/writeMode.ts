@@ -134,7 +134,7 @@ export class WriteMode {
     // Pencere dışına (sayfaya) basınca kapanır: yazmaya başlamak onu kapatır.
     document.addEventListener("pointerdown", (e) => {
       if (this.sheetOpen && !this.sheet.contains(e.target as Node) && !this.el.contains(e.target as Node)) this.toggleSheet(false);
-    }, true);
+    }, { capture: true, signal: this.life.signal });
     // Yazarken palete basmak (boyut, renk) imleci metin kutusundan almasın.
     this.el.addEventListener("mousedown", (e) => {
       if (this.editingId && (e.target as HTMLElement).closest("button")) e.preventDefault();
@@ -158,6 +158,13 @@ export class WriteMode {
   /** Metin kutusu/not yalnızca bu araçlarla tıklanabilir; kalem ve şekil üstlerinden geçer. */
   get editableMarks(): boolean {
     return this.active && (this.tool === "select" || this.tool === "text" || this.tool === "sticky" || this.tool === "eraser");
+  }
+
+  private life = new AbortController();
+  /** Belge kapandı: genel dinleyici kalırsa kapanan PDF bellekte tutulurdu. */
+  destroy(): void {
+    this.disable();
+    this.life.abort();
   }
 
   enable(): void {

@@ -122,7 +122,7 @@ export function openSettings(settings: Settings, a: SettingsActions): void {
     h("section", { style: "display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:24px" },
       h("div", {}, h("p", { class: "cm-label", text: "Arayüz yazı boyutu" }),
         seg<UiSize>("Yazı boyutu", [["small", "Küçük"], ["normal", "Normal"], ["large", "Büyük"]], s.uiSize, set("uiSize")),
-        help("Panel ve notları etkiler. PDF boyutu zoom ile değişir.")),
+        help("AI sütununu, menüleri ve notları etkiler. PDF boyutu zoom ile değişir.")),
       h("div", {}, h("p", { class: "cm-label", text: "Verilerin" }),
         h("div", { style: "display:flex;flex-direction:column;gap:8px;align-items:flex-start" },
           h("button", { class: "cm-btn cm-btn--sm", onclick: a.backup }, "Tüm vurguları yedekle (.json)"),

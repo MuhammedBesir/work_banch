@@ -8,11 +8,10 @@ Kısa tanıtım için [README](../README.md); sürüm planı için [ozellikler.m
 
 - **Oku modu** — sürekli dikey kaydırma; yatay (slayt) PDF'lerde otomatik sayfa sayfa mod (dosya başına hatırlanır). Yalnızca görünen sayfa ±2 çizilir. Genişliğe/Sayfaya sığdır, %50–%400, `Ctrl` + tekerlek imlece çapalı zoom.
 - **Vurgu** — metni seç, yüzen çubuktan renk seç ya da `1`–`4`. Dört sabit renk, her biri bir şekille (● ▲ ■ ◆); adlar Ayarlar'dan değişir. Vurgu katmanı canvas'ın üstünde, koyu temadaki `pdf-soften` filtresinin dışında çizilir.
-- **Not** — `N` ya da "Not ekle": panelde o satırın not alanı açılır, otomatik kaydedilir, `Ctrl Enter` kapatır.
-- **İşaretler paneli** — arama, çoklu renk filtresi, sayfaya göre daraltılabilir gruplar, "Sayfayı takip et", sıralama (sayfa/eklenme/renk), `J`/`K`/`Enter`/`E`/`Delete`, 280–480 px sürüklenebilir genişlik. Panelden vurguya atlama: görünürse yalnızca parlama, ±3 sayfaysa yumuşak kaydırma, daha uzaksa anında.
+- **Not** — `N` ya da "Not": küçük bir pencerede yazılır, `Ctrl Enter` kaydeder, boş kaydetmek siler. Notu olan vurgunun kenar işaretinin yanında bir nokta görünür.
 - **Silme geri alınabilir** — 6 sn "Vurgu silindi · Geri al (`Ctrl Z`)".
 - **Arama** (`Ctrl F`) — sonuçlar sayfa numarasıyla listede, `Enter`/`Shift Enter` gezer; sayfadaki bütün eşleşmeler soluk, geçerli olan belirgin.
-- **Sayfalar arası vurgu** — iki sayfaya taşan seçim tek vurgu olur (panelde "s. 3–4").
+- **Sayfalar arası vurgu** — iki sayfaya taşan seçim tek vurgu olur.
 - **Sayfa notu** (`Shift N`) — metne bağlı olmayan, sayfaya yapışan not; taranmış sayfalarda da çalışır.
 - **Tarayıcıda OCR** — metni olmayan (taranmış) sayfalar bu cihazda tanınır (tesseract.js, Türkçe + İngilizce, ~5 MB veri ilk kullanımda kendi sunucumuzdan iner). Sonuç dosya başına saklanır; sonra o sayfada seçim, vurgu, arama ve AI çalışır.
 - **Dokunmatik** — sayfa sayfa modda yatay kaydırma sonraki/önceki sayfaya geçer.
@@ -25,7 +24,7 @@ Kısa tanıtım için [README](../README.md); sürüm planı için [ozellikler.m
 - **Sınır durumları** — PDF olmayan dosya, bozuk dosya (ayrıntı katlanmış), parola korumalı dosya (parola yalnızca bellekte), çok büyük dosya (300 MB / 1.500 sayfa üstü açmadan önce sorulur), taranmış PDF (okumayı engellemeyen, gizlenebilir uyarı bandı; "Metni tanıt (OCR)" ve "Sayfaya not ekle").
 - **Son açılanlar** — kaldığın sayfa, vurgu sayısı, son açılış. Chromium'da dosya tutamacı saklanır; Firefox ve Safari'de dosyanın bir kopyası tarayıcının özel deposunda (OPFS, en fazla 200 MB) tutulur ve tek tıkla açılır. Aynı içerik farklı adla açılınca tanınır ("aynı dosya, önceki adı …").
 - **Düzenle modunda** ayrıca kırpma ve not alanı (kenar boşluğu); birleştirilen PDF'in vurguları ve içindekiler ağacı yeni dosyaya taşınır.
-- **Duyarlı düzen** — 1100 px altında panel ve şerit çekmeceye döner, hedefler 44 px olur; 720 px altında simgeli alt sekme çubuğu (Sayfalar · İşaretler · Ara · Diğer) ve alta sabit seçim çubuğu.
+- **Duyarlı düzen** — 1100 px altında AI sütunu ve şerit çekmeceye döner, hedefler 44 px olur; 720 px altında simgeli alt sekme çubuğu (Sayfalar · AI · Ara · Diğer) ve alta sabit seçim çubuğu.
 - **Erişilebilirlik** — her yerde görünür odak halkası, tam klavye, `aria-live` duyuruları ("Önemli olarak vurgulandı, sayfa 112"), `prefers-reduced-motion`'da parlama yerine 1,5 sn sabit çerçeve. Kısayol listesi: `?`. axe-core ile WCAG 2.1 AA otomatik denetimi e2e testlerinin parçası (giriş, okuyucu, koyu tema, diyaloglar, Yaz ve Tekrar modu, telefon genişliği).
 - **Yedek hatırlatma** — 7 günde bir, vurgu varsa ve yedek alınmadıysa kısa bir bant (3 gün ertelenebilir).
 - **Hata günlüğü** — isteğe bağlı (Ayarlar), yalnızca bu cihazda; dosya adı ve içerik içermez, JSON olarak indirilebilir.
@@ -38,7 +37,6 @@ Kısa tanıtım için [README](../README.md); sürüm planı için [ozellikler.m
 - **Çizimler vektör:** sayfaya göre 0–1 koordinatlarla SVG olarak saklanır, zoom'da bozulmaz. Kalemle (stylus) çizerken basınç çizgi boyunca kalınlığa yansır. `Shift` ile düz çizgi / kare / daire; `Shift`-tık ile çoklu seçim; metin kutusunun genişliği yazarken sağ kenardaki tutamaçla, seçiliyken sağ ve sol kenar tutamaçlarıyla değişir (yazı boyutu aynı kalır; köşe tutamaçları yazıyla birlikte ölçekler). Çizimler sol şeritteki küçük sayfalarda da görünür. Telefonda palet alta yatay yerleşir.
 - **Avuç reddi:** parmak dokunuşu Yaz modunda da yalnızca sayfayı kaydırır; fare ve kalem çizer.
 - **Silgi** bütün çizgiyi siler (kısmi silme yok). **Seç** aracıyla işaretler sürüklenerek taşınır, `Del` ile silinir; metin kutusu ve nota çift tıklayınca düzenlenir. Boş kalan metin kutusu kendiliğinden silinir. Yapışkan not 16 px'lik köşe işaretine daraltılabilir.
-- **İşaretler paneli** türe göre filtreler (Vurgu / Yazı / Çizim). Kalem çizimleri sayfa başına tek satırdır; el yazısı aranamaz, panel bunu açıkça yazar.
 - Metin kutuları ve notlar **Markdown dışa aktarmaya** girer (isteğe bağlı); tüm işaretler **JSON yedeğe** girer ve **Düzenle modunda** kaydedilen kopyaya sayfalarıyla (döndürmeyle birlikte) taşınır.
 
 ## Not araçları
@@ -50,10 +48,10 @@ Kısa tanıtım için [README](../README.md); sürüm planı için [ozellikler.m
 - **Kement** (`L`): çizerek seç; seçim kutusunun köşesinden **boyutlandır** (`Shift` oranı korur), sürükleyerek taşı, **renk değiştir**, çoğalt, sil.
 - **Çiz ve bekle:** kalemi bir an yerinde tutunca düz çizgi, üçgen, dörtgen, dikdörtgen ve elips düzeltilir.
 - **El yazısını düzleştir**, **metne çevir** ve **matematiği çöz** (kement çubuğundan): bu cihazda (OCR) ya da görsel destekleyen AI ile (Claude, OpenAI; yalnızca seçimin görseli gider).
-- **El yazısında arama:** Dosya menüsü › El yazısını tanı. Tanınan yazı sayfanın metin katmanına eklenir; Ctrl F, panel araması ve AI kapsamı görür. Yaz modundan çıkınca değişen sayfalar kendiliğinden yeniden tanınır.
+- **El yazısında arama:** Dosya menüsü › El yazısını tanı. Tanınan yazı sayfanın metin katmanına eklenir; Ctrl F ve AI kapsamı görür. Yaz modundan çıkınca değişen sayfalar kendiliğinden yeniden tanınır.
 - **Resim** (`I` ya da `Ctrl V`): sayfaya eklenir, boyutlandırılır; PDF, Word ve PowerPoint dışa aktarmaya girer.
 - **Biçimli not:** metin kutusu ve yapışkan notta kalın, italik, altı/üstü çizili, madde, sıralı liste, **yapılacak** (tıklanabilir), başlık ve **tablo**; düzenlerken yazım denetimi.
-- **Ses kaydı** (`Alt R`): ders sırasında kayıt; o sırada eklenen vurgu ve işaretler kaydın o anına bağlanır, panelde `▶ dk:sn` ile o andan dinlenir, çalarken sonraki işaretler soluklaşır. Yazıya dökme: kayıt sırasında tarayıcının konuşma tanımasıyla (isteğe bağlı; Chrome'da ses Google'a gider) ya da sonradan OpenAI anahtarıyla. AI ile ders özeti. Kayıtlar yalnızca bu tarayıcıda saklanır, JSON yedeğe girmez.
+- **Ses kaydı** (`Alt R`): ders sırasında kayıt; Dosya menüsünden dinlenir, o sırada eklenen işaretler çalarken sırası gelene kadar soluk görünür. Yazıya dökme: kayıt sırasında tarayıcının konuşma tanımasıyla (isteğe bağlı; Chrome'da ses Google'a gider) ya da sonradan OpenAI anahtarıyla. AI ile ders özeti. Kayıtlar yalnızca bu tarayıcıda saklanır, JSON yedeğe girmez.
 - **Not defteri:** boş, çizgili, kareli ya da noktalı; en altta **+ Sona sayfa ekle** (sonsuz defter gibi, işaretler yeni sürüme taşınır).
 - **Son açılanlar:** klasörler, etiketler, başa sabitleme, arama, **kapak görünümü** (ilk sayfa ya da renk), **not kilidi** (PIN; veri şifrelenmez, açılmayı ve önizlemeyi engeller).
 - **Dışa aktarma:** Word (.docx, renkli vurgular ve notlar), PowerPoint (.pptx, her sayfa bir slayt, notlar konuşmacı notunda), sayfa resmi (.png) ve bütün sayfalar (.zip).
@@ -78,14 +76,14 @@ Varsayılan **kapalı**; kapalıyken AI'a dair hiçbir düğme görünmez. Ayarl
 
 - **Bu cihazda** (WebGPU, WebLLM): hiçbir şey dışarı gitmez; ilk kullanımda model indirilir (~1–2 GB).
 - **Yerel sunucu** (Ollama / LM Studio, OpenAI uyumlu `localhost` adresi).
-- **Anthropic** (Claude Opus 5.5 varsayılan; Sonnet 5.5, Haiku 5.5), **Google Gemini** ya da **OpenAI**, kendi API anahtarınla. Gemini'de model listesi anahtarla API'den yüklenir (varsayılan `gemini-flash-latest` takma adı); Gemini ses kaydını da yazıya döker ve el yazısını görselden okur. İstekler tarayıcıdan doğrudan sağlayıcıya gider.
+- **Anthropic** (Claude Opus 5.5 varsayılan; Sonnet 5.5, Haiku 5.5), **Google Gemini** ya da **OpenAI**, kendi API anahtarınla. Gemini'de model listesi anahtarla API'den yüklenir (varsayılan `gemini-flash-lite-latest`). Seçilen model yoğunsa, sınırı dolduysa ya da birkaç saniye ses vermezse hızlı bir yedek model devreye girer, cevabın altında yazar; Gemini ses kaydını da yazıya döker ve el yazısını görselden okur. İstekler tarayıcıdan doğrudan sağlayıcıya gider.
 
 Sohbet geçmişi dosya başına saklanır, Markdown olarak dışa aktarılır; her cevabın altında token sayısı ve tahmini ücret görünür. "Kaynakları vurgula" cevabın dayandığı yerleri seçtiğin renkle vurgular.
 
-- **Sağ panelde bir sekme** (`Ctrl J`), ayrı bir sohbet ekranı değil. Seçim varken yüzen çubukta **Sor** (`A`) seçili metni kapsam yaparak paneli açar.
-- **Kapsam her istekte görünür:** Seçim / Bu sayfa / Bölüm (içindekiler ağacından) / Vurgularım. Sor düğmesinin hemen altında "Gönderilecek: sayfa 112 metni · 1.240 karakter" yazar; "Göster" ile metnin tamamı açılır ve göndermeden kırpılabilir. Dosyanın tamamı asla kendiliğinden gönderilmez; arka planda hiçbir istek yapılmaz. Çok uzun bölüm kırpılmaz, daha dar kapsam seçmen söylenir.
+- **Sağ sütunda** açılır (`Ctrl J`). Seçim varken yüzen çubukta **Sor** (`A`) seçili metni kapsam yaparak paneli açar.
+- **Kapsam her istekte görünür:** Seçim / Bu sayfa / Bölüm (içindekiler ağacından) / Vurgularım. Yazma kutusunun altında "sayfa 112 · 1.240 karakter + görüntü" yazar; "Göster" ile metnin tamamı açılır ve göndermeden kırpılabilir. Dosyanın tamamı asla kendiliğinden gönderilmez; arka planda hiçbir istek yapılmaz. Çok uzun bölüm kırpılmaz, daha dar kapsam seçmen söylenir.
 - **Hızlı istekler:** Bu sayfayı özetle, Anlamadıklarımı açıkla (2. renk vurgularından), Sınav sorusu üret, Tanımları açıkla (4. renk vurgularından).
-- **Her cevap kaynağa bağlı:** iddialar sayfa etiketiyle gelir; etikete gelince dayandığı metin sayfada `ai-cite` noktalı alt çizgiyle gösterilir, tıklayınca o yere atlar. Kaynağı olmayan cümleler soluk.
+- **Her cevap kaynağa bağlı:** iddialar sayfa etiketiyle gelir; etikete gelince dayandığı metin sayfada `ai-cite` noktalı alt çizgiyle gösterilir, tıklayınca o yere atlar. 
 - **AI çıktısı onaysız girmez:** "Not olarak ekle" cevabı sayfaya "AI notu" etiketli yapışkan not olarak ekler (geri alınabilir). Kopyala, Yeniden üret; `Esc` akışı durdurur.
 - **Hatalar** (geçersiz anahtar, sınır/kredi, bağlantı) "ne oldu + ne yapabilirsin" biçiminde panelde görünür, okumayı engellemez.
 - **Teknik:** istek tarayıcıdan doğrudan `api.anthropic.com`'a resmi `@anthropic-ai/sdk` ile gider (arada sunucu yok); SDK ayrı bir parça olarak yalnızca ilk soruda yüklenir. Opus 5.5 ve Sonnet 5.5'te reddedilen istek için sunucu tarafı yedek model (`fallbacks: "default"`) açıktır. Anahtar yalnızca bu tarayıcıda (IndexedDB) saklanır, **JSON yedeğe girmez**, Ayarlar'dan silinir. Üretim CSP'si dışarıya yalnızca AI sağlayıcılarının adreslerine (Anthropic, OpenAI, Gemini, Groq, OpenRouter), yerel sunucuya ve cihazda model indirmeye izin verir. Düşük harcama sınırlı bir anahtar kullanman önerilir.

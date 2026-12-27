@@ -225,7 +225,8 @@ test("Şekiller: otomatik düzeltme, geri alınca ham çizim, yeni şekiller ve 
   await page.mouse.down();
   await page.mouse.move(box.x + 180, box.y + 420, { steps: 4 });
   await page.mouse.up();
-  const star = page.locator('.cm-page[data-page="0"] .cm-ink > g').last();
+  // Seçim kutusu ölçülür: Firefox eğri çizimlerin sınır kutusunu yaklaşık verir.
+  const star = page.locator(".cm-selbox").first();
   await expect(page.locator(".cm-selbox__h")).toHaveCount(8);
   const w0 = (await star.boundingBox())!.width;
   const hd = (await page.locator(".cm-selbox__h--se").boundingBox())!;

@@ -81,14 +81,18 @@ export class Search {
 
   close(): void {
     this.el.hidden = true;
+    // Süren ya da bekleyen arama kapandıktan sonra sayfayı oynatmasın.
+    clearTimeout(this.timer);
+    this.run++;
     this.actions.show(null, "");
     this.actions.close();
   }
 
-  /** OCR'dan sonra önbelleği boşalt; açık arama yeniden çalışsın. */
-  invalidate(): void {
-    this.texts.fill(null);
-    if (this.isOpen && this.input.value) void this.search(this.input.value);
+  /** OCR'dan sonra (tek sayfanın) önbelleğini boşalt; açık arama yerinde tazelenir, okunan sonuç değişmez. */
+  invalidate(page?: number): void {
+    if (page === undefined) this.texts.fill(null);
+    else this.texts[page] = null;
+    if (this.isOpen && this.input.value) void this.search(this.input.value, this.done);
   }
 
   private async text(i: number): Promise<string> {
@@ -96,8 +100,16 @@ export class Search {
     return (this.texts[i] ??= (await this.pageTextOf(i)).replace(/\n/g, " "));
   }
 
-  private async search(q: string): Promise<void> {
+  /** Son arama sonuna kadar gitti mi (ilk sonuca atlandı mı). */
+  private done = false;
+  /** Tazelemede korunacak sonuç: üst üste gelen tazelemelerde de unutulmasın. */
+  private keep: Match | undefined;
+
+  /** `refresh`: arka planda yeni metin geldi; liste yenilenir ama sayfa kaydırılmaz. */
+  private async search(q: string, refresh = false): Promise<void> {
     const run = ++this.run;
+    this.keep = refresh ? this.matches[this.index] ?? this.keep : undefined;
+    this.done = refresh;
     this.matches = [];
     this.index = -1;
     this.list.replaceChildren();
@@ -133,7 +145,15 @@ export class Search {
     }
     if (!this.matches.length) this.list.append(h("p", { class: "cm-search__note", text: "Bu belgede bulunamadı. Taranmış sayfalarda arama çalışmaz." }));
     this.updateCount();
-    if (this.matches.length) this.go(0);
+    this.done = true;
+    const keep = this.keep;
+    this.keep = undefined;
+    if (!refresh) {
+      if (this.matches.length) this.go(0);
+      return;
+    }
+    const at = keep ? this.matches.findIndex((m) => m.page === keep.page && m.occurrence === keep.occurrence) : -1;
+    if (at >= 0) this.mark(at);
   }
 
   private row(m: Match, i: number): HTMLElement {
@@ -150,16 +170,20 @@ export class Search {
 
   private step(d: number): void {
     if (!this.matches.length) return;
-    this.go((this.index + d + this.matches.length) % this.matches.length);
+    this.go(this.index < 0 ? (d > 0 ? 0 : this.matches.length - 1) : (this.index + d + this.matches.length) % this.matches.length);
   }
 
   private go(i: number): void {
+    this.mark(i);
+    this.actions.show(this.matches[i], this.input.value.trim());
+  }
+
+  private mark(i: number): void {
     this.index = i;
     this.updateCount();
     this.list.querySelectorAll(".is-on").forEach((x) => x.classList.remove("is-on"));
     const row = this.list.querySelector<HTMLElement>(`[data-i="${i}"]`);
     row?.classList.add("is-on");
     row?.scrollIntoView({ block: "nearest" });
-    this.actions.show(this.matches[i], this.input.value.trim());
   }
 }

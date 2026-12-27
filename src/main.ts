@@ -10,7 +10,7 @@ import { createBackup, parseBackup, restoreBackup } from "./backup";
 import { dateLong, num, percent, relative } from "./format";
 import { readingOrder } from "./geometry";
 import { editMark, editRect } from "./editor/transform";
-import { recognizeCanvas, recognizePage, stopOcr, type OcrPage } from "./ocr/ocr";
+import { recognizeCanvas, recognizePage, OcrStopped, stopOcr, type OcrPage } from "./ocr/ocr";
 import { analyzePage, subtractBoxes, type PageAnalysis } from "./ocr/detect";
 import { openHandwriting } from "./ui/handwriting";
 import { icon } from "./ui/icons";
@@ -208,8 +208,9 @@ function settingsDialog(): void {
         return u.count ? `${num(u.count)} PDF kopyası · ${fmtBytes(u.bytes)}` : "";
       },
       clear: async () => {
-        await deleteAllCopies();
-        toast("Tarayıcıdaki PDF kopyaları silindi; vurguların duruyor");
+        const books = await notebookHashes();
+        await deleteAllCopies(books);
+        toast(`Tarayıcıdaki PDF kopyaları silindi; vurguların${books.size ? " ve not defterlerin" : ""} duruyor`);
         if (home) void refreshRecent();
       },
     },
@@ -367,7 +368,15 @@ function showOpenError(title: string, text: string, detail?: string): void {
   void showHome().then(() => home?.showError({ title, text, detail }));
 }
 
+let openRun = 0;
 async function openFile(file: File, handle?: FsHandle, extra: Partial<FileRecord> = {}): Promise<void> {
+  // Ctrl O, sürükle-bırak, dosya ilişkilendirme: hiçbiri kaydedilmemiş sayfa düzenini silmesin.
+  if (reader?.editor?.changes) {
+    toast("Düzenle modunda kaydedilmemiş değişiklikler var. Önce kaydet ya da Oku moduna dön.", undefined, 5000);
+    return;
+  }
+  // Art arda iki dosya açılırsa sonuncusu geçerlidir; önceki yüklenince bırakılır.
+  const run = ++openRun;
   let bigConfirmed = false;
   if (file.size > BIG_BYTES) {
     if (!(await confirmBigFile(file.name, file.size))) return;
@@ -386,6 +395,7 @@ async function openFile(file: File, handle?: FsHandle, extra: Partial<FileRecord
     // pdf.js veriyi işçiye aktarır; pdf-lib için kopya saklanır.
     doc = await openPdf(bytes.slice(), (wrong) => askPassword(file.name, wrong));
   } catch (err) {
+    if (run !== openRun) return;
     if (err instanceof OpenError && err.kind === "cancelled") {
       home?.showIdle();
       return;
@@ -399,6 +409,10 @@ async function openFile(file: File, handle?: FsHandle, extra: Partial<FileRecord
     return;
   }
   const existing = await db.getFile(hash);
+  if (run !== openRun) {
+    await doc.destroy();
+    return;
+  }
   // Kilitli dosya: PIN doğrulanmadan açılmaz.
   if (existing?.lock && !(await unlock(existing))) {
     await doc.destroy();
@@ -427,13 +441,21 @@ async function openFile(file: File, handle?: FsHandle, extra: Partial<FileRecord
   };
   await db.putFile(rec);
   // Tutamaç saklanamayan tarayıcılarda (Firefox, Safari) son açılanlardan yeniden açmak için kopya.
-  if (!rec.handle && opfsSupported()) void saveCopy(hash, bytes);
+  if (!rec.handle && opfsSupported()) {
+    void saveCopy(hash, bytes).then((ok) => {
+      if (!ok && rec.notebook) toast("Bu not defteri tarayıcıya kaydedilemedi (yer yok). Kapatmadan önce Dışa aktar ile PDF olarak indir.", undefined, 10000);
+    });
+  }
   if (existing && existing.name !== file.name) {
     const n = await db.countHighlights(hash);
     toast(`Bu dosyayı daha önce „${existing.name}" adıyla açmıştın${n ? `; ${num(n)} vurgun geri geldi` : ""}.`, undefined, 6000);
   }
   const meta = await doc.getMetadata().catch(() => null);
   const title = ((meta?.info as { Title?: string } | undefined)?.Title || "").trim() || file.name.replace(/\.pdf$/i, "");
+  if (run !== openRun) {
+    await doc.destroy();
+    return;
+  }
   await openReader({ rec, bytes, doc, title });
 }
 
@@ -499,7 +521,10 @@ async function organize(rec: FileRecord, what: import("./ui/home").Organize): Pr
       toast("Dosya kilitlendi.");
     }
   } else if (what === "remove") {
-    if (!(await confirmDialog({ title: "Listeden kaldırılsın mı?", text: `„${cur.name}" son açılanlardan kalkar. Vurgu ve notların silinmez; aynı dosyayı açınca geri gelir.`, ok: "Kaldır" }))) return;
+    const ok = cur.notebook
+      ? await confirmDialog({ title: "Not defteri silinsin mi?", text: `„${cur.name}" bu uygulamada oluşturuldu ve başka yerde kopyası yok. Silersen yazdıklarınla birlikte geri getirilemez. Saklamak istersen önce defteri açıp dışa aktar.`, ok: "Kalıcı olarak sil", danger: true })
+      : await confirmDialog({ title: "Listeden kaldırılsın mı?", text: `„${cur.name}" son açılanlardan kalkar. Vurgu ve notların silinmez; aynı dosyayı açınca geri gelir.`, ok: "Kaldır" });
+    if (!ok) return;
     await db.deleteFile(cur.hash);
     await deleteCopy(cur.hash);
     await refreshRecent();
@@ -538,14 +563,16 @@ async function appendNotebookPage(): Promise<void> {
   const bytes = await appendPages(r.file.bytes, template, 1);
   const hash = await sha256(bytes.slice().buffer as ArrayBuffer);
   const old = r.file.rec;
+  // Önce yeni sürüm güvenle saklanır; yer yoksa eskisine dokunulmaz (defterin tek nüshası bu kopyadır).
+  if (opfsSupported() && !(await saveCopy(hash, bytes))) {
+    toast("Sayfa eklenemedi: tarayıcının depolama alanı dolu. Ayarlar'dan eski PDF kopyalarını silip yeniden dene.", undefined, 7000);
+    return;
+  }
   await db.moveFileData(old.hash, hash);
   const rec: FileRecord = { ...old, hash, size: bytes.byteLength, pageCount: old.pageCount + 1, lastPage: old.pageCount, lastOpened: Date.now() };
   await db.putFile(rec);
   await db.deleteFile(old.hash);
-  if (opfsSupported()) {
-    await saveCopy(hash, bytes);
-    await deleteCopy(old.hash);
-  }
+  if (opfsSupported()) await deleteCopy(old.hash);
   const doc = await openPdf(bytes.slice(), () => Promise.resolve(null));
   const mode = r.mode;
   await openReader({ rec, bytes, doc, title: r.file.title });
@@ -624,12 +651,22 @@ async function backupDir(): Promise<DirHandle | null> {
   return (await db.getMeta<DirHandle>("backupDir")) ?? null;
 }
 
+let backupAsked = false;
 /** Yedeği seçilen klasöre yaz (izin verilmişse, sessizce). */
 async function autoBackup(): Promise<void> {
   const dir = await backupDir();
   if (!dir) return;
   try {
-    if ((await dir.queryPermission?.({ mode: "readwrite" })) !== "granted") return;
+    if ((await dir.queryPermission?.({ mode: "readwrite" })) !== "granted") {
+      // Tarayıcı yeniden açılınca izin düşebilir: yedek sessizce durmasın, oturumda bir kez sorulur.
+      if (backupAsked) return;
+      backupAsked = true;
+      toast("Klasöre otomatik yedek duraklatıldı: tarayıcı yeniden izin istiyor.", {
+        label: "İzin ver",
+        run: () => void dir.requestPermission?.({ mode: "readwrite" }).then((p) => (p === "granted" ? autoBackup() : undefined)).catch(console.error),
+      }, 12000);
+      return;
+    }
     const f = await dir.getFileHandle("calisma-masasi-yedek.json", { create: true });
     const w = await (f as FileSystemFileHandle & { createWritable(): Promise<FileSystemWritableFileStream> }).createWritable();
     await w.write(JSON.stringify(await createBackup()));
@@ -648,14 +685,21 @@ function scheduleAutoBackup(): void {
 
 // ---------- Boş durum ----------
 
+/** Uygulamada oluşturulan defterlerin diskte dosyası yok: tarayıcıdaki kopya tek nüshadır, toplu temizlikte silinmez. */
+async function notebookHashes(): Promise<Set<string>> {
+  return new Set((await db.allFiles()).filter((f) => f.notebook).map((f) => f.hash));
+}
+
 async function showHome(): Promise<void> {
   home = new Home({
     pick: () => void pickFile(),
     openRecent: (row) => void openRecent(row),
     clearRecent: async () => {
-      for (const f of await db.allFiles()) await db.deleteFile(f.hash);
-      await deleteAllCopies();
+      const books = await notebookHashes();
+      for (const f of await db.allFiles()) if (!books.has(f.hash)) await db.deleteFile(f.hash);
+      await deleteAllCopies(books);
       await refreshRecent();
+      if (books.size) toast("Not defterlerin duruyor: başka yerde kopyaları yok. Silmek için defterin menüsünü kullan.", undefined, 6000);
     },
     settings: settingsDialog,
     newNotebook: () => void newNotebook(),
@@ -778,7 +822,7 @@ function refreshMarks(pages?: number[]): void {
   indexMarks();
   const list = pages ?? [...Array(reader.viewer.pageCount).keys()];
   list.forEach(drawMarks);
-  reader.rail.setDrawings(marksByPage);
+  reader.rail.setDrawings(marksByPage, pages);
 }
 
 /** Kayıt sürerken eklenen işaret kaydın o anına bağlanır. */
@@ -809,7 +853,6 @@ function removeMark(id: string): void {
   void db.deleteMark(id);
 }
 
-/** Panelden silinen işaret: vurgu silme gibi 6 sn geri alınabilir. */
 async function reloadHighlights(): Promise<void> {
   if (!reader) return;
   highlights = await db.highlightsFor(reader.file.rec.hash);
@@ -824,6 +867,7 @@ function closeReader(): void {
   reader.audio.close();
   if (ocrRun) {
     ocrRun.stop = true;
+    ocrRun = null;
     void stopOcr();
   }
   autoQueue = [];
@@ -834,7 +878,8 @@ function closeReader(): void {
   review?.destroy();
   review = null;
   reader.editor?.destroy();
-  reader.write.disable();
+  reader.write.destroy();
+  reader.float.destroy();
   reader.viewer.destroy();
   reader.rail.destroy();
   void reader.file.doc.destroy();
@@ -1042,14 +1087,18 @@ async function openReader(file: OpenDoc): Promise<void> {
     wideChange: (wide) => reader?.body.classList.toggle("is-rail-wide", wide),
   });
 
+  let shown = 0;
   const search = new Search(file.doc, {
     show: async (m, q) => {
+      const run = ++shown;
       if (!m) {
         viewer.showSearchHit(null, []);
         return;
       }
       viewer.goTo(m.page);
       const all = await viewer.findAllRects(m.page, q);
+      // Bu arada başka sonuca geçildi ya da arama kapandı: sayfa geri sıçramasın.
+      if (run !== shown) return;
       viewer.showSearchHits(m.page, all, m.occurrence);
       const rects = all[m.occurrence];
       if (rects?.[0]) viewer.reveal(m.page, rects[0]);
@@ -1187,7 +1236,6 @@ async function openReader(file: OpenDoc): Promise<void> {
   onPageChange(viewer.current);
   refreshHighlights();
   refreshMarks();
-  applyHandwriting();
   void saveThumb(file);
   // Not defteri: sonsuz defter gibi, en altta sayfa ekle.
   if (file.rec.notebook) viewer.root.append(h("button", { class: "cm-btn cm-pages__add", onclick: () => void appendNotebookPage() }, "+ Sona sayfa ekle"));
@@ -1319,8 +1367,8 @@ async function pumpAutoOcr(): Promise<void> {
       try {
         page = await ocrPageFor(i, (st, ratio) => st.startsWith("loading") && showAutoPill(`Tanıma verisi yükleniyor… %${Math.round(ratio * 100)}`));
       } catch (err) {
-        // Belge bu sırada kapandıysa (yeniden açma, sayfa ekleme) hata beklenen bir durum.
-        if (gen === autoGen) console.error(err);
+        // Belge bu sırada kapandıysa ya da tanıma durdurulduysa hata beklenen bir durum.
+        if (gen === autoGen && !(err instanceof OcrStopped)) console.error(err);
         break;
       }
       if (reader !== r || gen !== autoGen || ocrRun) break;
@@ -1328,7 +1376,7 @@ async function pumpAutoOcr(): Promise<void> {
       ocrPages.set(i, page);
       found++;
       r.viewer.refreshText(i);
-      r.search.invalidate();
+      r.search.invalidate(i);
       await db.putMeta(`ocr:${r.file.rec.hash}`, Object.fromEntries(ocrPages));
     }
   } finally {
@@ -1364,6 +1412,8 @@ async function runOcr(scope: "page" | "all"): Promise<void> {
   const pages: number[] = [];
   const candidates = scope === "page" ? [r.viewer.current] : [...Array(doc.numPages).keys()];
   for (const i of candidates) {
+    // Belge taranırken kapandı.
+    if (run.stop || reader !== r) return;
     if (ocrPages.has(i)) continue;
     if ((await analysisOf(i)).need !== "none") pages.push(i);
   }
@@ -1388,6 +1438,9 @@ async function runOcr(scope: "page" | "all"): Promise<void> {
   );
   let done = 0;
   let failed = false;
+  // Her kayıt o ana kadarki bütün sayfaları yazar: uzun kitapta her sayfada değil, on sayfada bir ve sonda.
+  const found = ocrPages;
+  const save = () => db.putMeta(`ocr:${r.file.rec.hash}`, Object.fromEntries(found));
   for (const i of pages) {
     if (run.stop || reader !== r) break;
     title.textContent = `Metin tanınıyor: sayfa ${num(i + 1)} (${num(done + 1)}/${num(pages.length)})`;
@@ -1402,7 +1455,7 @@ async function runOcr(scope: "page" | "all"): Promise<void> {
       done++;
       bar.setAttribute("aria-valuenow", String(done));
       fill.style.width = `${(done / pages.length) * 100}%`;
-      await db.putMeta(`ocr:${r.file.rec.hash}`, Object.fromEntries(ocrPages));
+      if (done % 10 === 0) await save();
     } catch (err) {
       if (!run.stop) {
         failed = true;
@@ -1411,7 +1464,8 @@ async function runOcr(scope: "page" | "all"): Promise<void> {
       break;
     }
   }
-  ocrRun = null;
+  if (ocrRun === run) ocrRun = null;
+  if (done % 10) await save();
   if (reader !== r) return;
   r.search.invalidate();
   r.band.replaceChildren();
@@ -1500,7 +1554,7 @@ async function startRecording(): Promise<void> {
     return;
   }
   recId = uid();
-  announce("Ses kaydı başladı. Bu sırada eklediğin vurgu ve işaretler kaydın o anına bağlanır.");
+  announce("Ses kaydı başladı.");
 }
 
 async function finishRecording(r: Reader): Promise<void> {
@@ -1519,7 +1573,7 @@ async function finishRecording(r: Reader): Promise<void> {
   };
   await db.putRecording(rec);
   if (reader === r) recordings = [...recordings, rec];
-  toast(`Kayıt kaydedildi (${clock(out.duration)}). Kayıt sırasında eklediğin işaretlerden o ana gidebilirsin.`);
+  toast(`Kayıt kaydedildi (${clock(out.duration)}). Dosya menüsünden dinleyebilirsin.`);
 }
 
 function playRecording(id: string, at: number): void {
@@ -1629,13 +1683,9 @@ function handwritingDialog(list: Mark[], page: number, mode: "text" | "math"): v
   });
 }
 
-function applyHandwriting(): void {
-  /* Tanınan el yazısı metin katmanına eklenir; arama ve AI kapsamı oradan görür. */
-}
-
 /**
  * El yazısını tanı (bu cihazda): kalem çizgisi olan sayfalar tanınır, sonuç sayfanın metin katmanına
- * eklenir; Ctrl F, panel araması ve AI kapsamı el yazısını da görür. `quiet`: Yaz modundan çıkınca
+ * eklenir; Ctrl F ve AI kapsamı el yazısını da görür. `quiet`: Yaz modundan çıkınca
  * yalnızca değişen sayfalar, şeritsiz.
  */
 async function runHandwriting(quiet: boolean): Promise<void> {
@@ -1646,7 +1696,6 @@ async function runHandwriting(quiet: boolean): Promise<void> {
   for (const p of [...hwPages.keys()]) if (!inkOf(p).some((m) => m.kind === "ink")) hwPages.delete(p);
   if (!pages.length) {
     if (!quiet) toast(hwPages.size ? "El yazısı güncel; aranabilir." : "Tanınacak el yazısı yok. Önce Yaz modunda kalemle yaz.");
-    applyHandwriting();
     return;
   }
   const run = { stop: false };
@@ -1685,7 +1734,6 @@ async function runHandwriting(quiet: boolean): Promise<void> {
   if (reader !== r) return;
   await db.putMeta(`hw:${r.file.rec.hash}`, Object.fromEntries(hwPages));
   r.search.invalidate();
-  applyHandwriting();
   if (!quiet) {
     r.band.replaceChildren();
     toast(`${num(done)} sayfanın el yazısı tanındı. Artık Ctrl F ile aranabilir.`);
@@ -2108,6 +2156,7 @@ async function saveNote(id: string, note: string): Promise<void> {
   if (!hl || hl.note === note) return;
   hl.note = note;
   hl.updatedAt = Date.now();
+  refreshHighlights([hl.page]); // kenardaki not noktası ve otomatik yedek
   await db.putHighlight(hl);
 }
 
@@ -2799,10 +2848,6 @@ window.addEventListener("drop", (e) => {
   // Chromium bırakılan dosyanın tutamacını da verir: "Son açılanlar"dan yeniden açılabilsin.
   type HandleItem = DataTransferItem & { getAsFileSystemHandle?(): Promise<FileSystemHandle | null> };
   const handlePromise = (e.dataTransfer?.items?.[0] as HandleItem | undefined)?.getAsFileSystemHandle?.().catch(() => null);
-  if (reader?.editor?.changes) {
-    toast("Düzenle modunda kaydedilmemiş değişiklikler var. Önce kaydet ya da Oku moduna dön.");
-    return;
-  }
   void (async () => {
     const handle = await handlePromise;
     await openFile(file, handle?.kind === "file" ? (handle as FsHandle) : undefined);
@@ -2811,22 +2856,22 @@ window.addEventListener("drop", (e) => {
 
 // Kayıt sürerken ya da Düzenle modunda kaydedilmemiş sayfa değişikliği varken sekme kapatılırsa uyar.
 window.addEventListener("beforeunload", (e) => {
-  if (db.saveStatus().pending || reader?.editor?.changes) e.preventDefault();
+  if (db.saveStatus().pending || reader?.editor?.changes || (reader && reader.recorder.state !== "idle")) e.preventDefault();
 });
 
 // Sayfa kapanırken kaldığın yer kaydedilsin.
 window.addEventListener("pagehide", () => {
   if (reader) void db.putFile({ ...reader.file.rec, lastOpened: Date.now() });
 });
-window.addEventListener("beforeunload", (e) => {
-  if (reader?.editor?.changes) e.preventDefault();
-});
 // Pencere daralınca (tablet döndürme, pencere küçültme) çekmeceler kapanır: sayfa hiç örtülmez.
 // Genişleyince kayıtlı tercih geri gelir.
 matchMedia("(max-width: 1100px)").addEventListener("change", (e) => {
   if (reader) {
     railOpen = e.matches ? false : settings.railOpen;
-    if (e.matches) panelOpen = false;
+    if (e.matches) {
+      panelOpen = false;
+      reader.ai.setFull(false); // tam ekran AI kapanınca sayfa da gizli kalmasın
+    }
   }
   updateLayout();
 });

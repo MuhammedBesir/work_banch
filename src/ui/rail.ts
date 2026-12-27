@@ -136,16 +136,27 @@ export class Rail {
   }
 
   /** Yaz modu çizimleri küçük sayfa önizlemesinde de görünür. */
-  setDrawings(byPage: Map<number, Mark[]>): void {
-    this.buttons.forEach((b, i) => {
-      const holder = b.querySelector<HTMLElement>(".cm-thumb__page")!;
-      holder.querySelector(":scope > .cm-ink")?.remove();
-      const list = (byPage.get(i) ?? []).filter((m) => m.kind === "ink" || m.kind === "shape");
-      if (!list.length) return;
-      const w = 600;
-      const hgt = w * ((holder.clientHeight || 100) / (holder.clientWidth || 72));
-      holder.append(drawingsSvg(list, w, hgt));
+  setDrawings(byPage: Map<number, Mark[]>, pages?: number[]): void {
+    this.drawings = byPage;
+    // Yalnızca değişen sayfalar, karede bir kez: her çizgide bütün defteri yeniden çizmek yazmayı kasıyordu.
+    for (const i of pages ?? this.buttons.keys()) this.dirty.add(i);
+    this.drawFrame ||= requestAnimationFrame(() => this.drawNow());
+  }
+  private drawings = new Map<number, Mark[]>();
+  private dirty = new Set<number>();
+  private drawFrame = 0;
+  private drawNow(): void {
+    this.drawFrame = 0;
+    const holders = [...this.dirty].filter((i) => this.buttons[i]).map((i) => {
+      const el = this.buttons[i].querySelector<HTMLElement>(".cm-thumb__page")!;
+      return { i, el, ratio: (el.clientHeight || 100) / (el.clientWidth || 72) };
     });
+    this.dirty.clear();
+    for (const { i, el, ratio } of holders) {
+      el.querySelector(":scope > .cm-ink")?.remove();
+      const list = (this.drawings.get(i) ?? []).filter((m) => m.kind === "ink" || m.kind === "shape");
+      if (list.length) el.append(drawingsSvg(list, 600, 600 * ratio));
+    }
   }
 
   setBookmarks(list: number[]): void {

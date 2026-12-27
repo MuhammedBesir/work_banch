@@ -38,6 +38,8 @@ interface PageView {
   search: HTMLDivElement;
   renderedScale: number;
   task: RenderTask | null;
+  /** Süren çizim: aynı ölçekte ikinci kez başlatılmaz. */
+  job: { scale: number } | null;
   textLayer: InstanceType<typeof PdfjsNS.TextLayer> | null;
 }
 
@@ -112,7 +114,7 @@ export class Viewer {
       this.root.append(el);
       this.pages.push({
         index: i, el, w: vp.width, h: vp.height, sized: i === 0, canvas: null, text: null, hl, search,
-        renderedScale: 0, task: null, textLayer: null,
+        renderedScale: 0, task: null, job: null, textLayer: null,
       });
     }
     if (vp.width > vp.height) {
@@ -204,7 +206,6 @@ export class Viewer {
     this.root.style.paddingLeft = this.root.style.paddingRight = `${this.padX + this.reserveLeft}px`;
     this.root.style.setProperty("--z", String(this.scale)); // Yaz modu katmanı zoom ile ölçeklenir
     this.root.classList.toggle("is-paged", this.scrollMode === "paged");
-    for (const p of this.pages) this.drawHighlights(p.index);
   }
 
   /** Okunan noktayı (sayfa + sayfa içi oran) bulur. */
@@ -407,7 +408,8 @@ export class Viewer {
     for (const p of this.pages) {
       if (p.index >= first && p.index <= last) {
         if (stale(p)) void this.renderPage(p);
-      } else if (p.index < first - KEEP_AROUND || p.index > last + KEEP_AROUND) {
+      } else if ((p.index < first - KEEP_AROUND || p.index > last + KEEP_AROUND) && !this.textReady.has(p.index)) {
+        // Metni beklenen sayfa (arama, AI kaynağı) işi bitene kadar bırakılmaz.
         this.release(p);
       }
     }
@@ -418,6 +420,7 @@ export class Viewer {
   }
 
   private release(p: PageView): void {
+    p.job = null;
     p.task?.cancel();
     p.task = null;
     p.textLayer?.cancel();
@@ -431,6 +434,21 @@ export class Viewer {
 
   private async renderPage(p: PageView): Promise<void> {
     const scale = this.scale;
+    if (p.job?.scale === scale) return;
+    const job = { scale };
+    p.job = job;
+    try {
+      await this.drawPage(p, scale, job);
+    } finally {
+      if (p.job === job) {
+        p.job = null;
+        // Çizim sürerken zoom değiştiyse metnini bekleyenler askıda kalmasın.
+        if (!this.destroyed && scale !== this.scale && this.textReady.has(p.index)) void this.renderPage(p);
+      }
+    }
+  }
+
+  private async drawPage(p: PageView, scale: number, job: { scale: number }): Promise<void> {
     p.task?.cancel();
     p.textLayer?.cancel();
     let page: PDFPageProxy;
@@ -439,7 +457,7 @@ export class Viewer {
     } catch {
       return;
     }
-    if (this.destroyed || scale !== this.scale) return;
+    if (this.destroyed || p.job !== job || scale !== this.scale) return;
     const vp = page.getViewport({ scale });
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const canvas = h("canvas", { class: "cm-page__canvas", "aria-hidden": "true" });
@@ -488,7 +506,10 @@ export class Viewer {
   /** OCR ya da el yazısı sonucu geldikten sonra çizili sayfanın metin katmanını yeniden kur. */
   refreshText(i: number): void {
     const p = this.pages[i];
-    if (!p?.text) return;
+    if (this.destroyed || !p?.text) return;
+    // Bu sayfada metin seçiliyken katman değişirse seçim kaybolur: seçim bitince tazelenir.
+    const sel = document.getSelection();
+    if (sel && !sel.isCollapsed && p.text.contains(sel.anchorNode)) return void setTimeout(() => this.refreshText(i), 800);
     p.renderedScale = 0;
     this.scheduleRender(0);
   }
@@ -503,7 +524,7 @@ export class Viewer {
       const list = this.textReady.get(i) ?? [];
       list.push(() => resolve(p.text!));
       this.textReady.set(i, list);
-      if (Math.abs(p.renderedScale - this.scale) > 0.001 && !p.task) void this.renderPage(p);
+      if (Math.abs(p.renderedScale - this.scale) > 0.001) void this.renderPage(p);
     });
   }
 
@@ -511,18 +532,19 @@ export class Viewer {
   drawHighlights(i: number): void {
     const p = this.pages[i];
     if (!p) return;
-    const W = p.w * this.scale;
-    const H = p.h * this.scale;
+    // Yüzdeyle konumlanır: zoom'da yeniden çizim gerekmez.
     const frag = document.createDocumentFragment();
     for (const hl of this.highlightsFor(i)) {
       hl.rects.forEach(([x, y, w, hh], k) => {
         const r = h("div", { class: `cm-hlrect cm-hl--${hl.color}`, "data-id": hl.id });
-        r.style.cssText = `left:${x * W}px;top:${y * H}px;width:${w * W}px;height:${hh * H}px`;
+        r.style.cssText = `left:${x * 100}%;top:${y * 100}%;width:${w * 100}%;height:${hh * 100}%`;
         frag.append(r);
         if (k === 0) {
           const m = marker(hl.color);
           m.classList.add("cm-margin");
-          m.style.top = `${y * H + Math.max(0, (hh * H - 10) / 2)}px`;
+          const top = `calc(${y * 100}% + max(0px, (${hh * 100}% - 10px) / 2))`;
+          m.style.top = top;
+          if (hl.note.trim()) frag.append(h("span", { class: "cm-notedot", "aria-hidden": "true", style: `top:${top}` }));
           frag.append(m);
         }
       });
@@ -640,12 +662,10 @@ export class Viewer {
   showSearchHits(page: number, all: Rect[][], current: number): void {
     for (const p of this.pages) p.search.replaceChildren();
     const p = this.pages[page];
-    const W = p.w * this.scale;
-    const H = p.h * this.scale;
     all.forEach((rects, k) => {
       for (const [x, y, w, hh] of rects) {
         const r = h("div", { class: k === current ? "cm-searchhit" : "cm-searchhit cm-searchhit--other" });
-        r.style.cssText = `left:${x * W - 2}px;top:${y * H - 2}px;width:${w * W + 4}px;height:${hh * H + 4}px`;
+        r.style.cssText = `left:calc(${x * 100}% - 2px);top:calc(${y * 100}% - 2px);width:calc(${w * 100}% + 4px);height:calc(${hh * 100}% + 4px)`;
         p.search.append(r);
       }
     });
@@ -656,11 +676,9 @@ export class Viewer {
     for (const p of this.pages) p.search.replaceChildren();
     if (page === null) return;
     const p = this.pages[page];
-    const W = p.w * this.scale;
-    const H = p.h * this.scale;
     for (const [x, y, w, hh] of rects) {
       const r = h("div", { class: kind === "cite" ? "cm-citehit" : "cm-searchhit" });
-      r.style.cssText = `left:${x * W - 2}px;top:${y * H - 2}px;width:${w * W + 4}px;height:${hh * H + 4}px`;
+      r.style.cssText = `left:calc(${x * 100}% - 2px);top:calc(${y * 100}% - 2px);width:calc(${w * 100}% + 4px);height:calc(${hh * 100}% + 4px)`;
       p.search.append(r);
     }
   }

@@ -190,7 +190,6 @@ export interface Settings {
   uiSize: UiSize;
   panelWidth: number;
   railOpen: boolean;
-  panelOpen: boolean;
   ai: AiSettings;
   pen: { color: InkColor; width: number; kind?: PenKind; custom?: string[]; textSize?: number; autoShape?: boolean; smooth?: number };
   /** İsteğe bağlı yerel hata günlüğü (hiçbir yere gönderilmez). */
@@ -217,7 +216,6 @@ export const DEFAULT_SETTINGS: Settings = {
   uiSize: "normal",
   panelWidth: 344,
   railOpen: true,
-  panelOpen: true,
   ai: {
     mode: "off",
     keys: { anthropic: "", openai: "", gemini: "", groq: "", openrouter: "" },

@@ -35,8 +35,12 @@ function armIdle(): void {
   }, IDLE_MS);
 }
 
+/** İşçi bir kez kurulur ama her iş kendi ilerlemesini görür. */
+let notify: ((status: string, ratio: number) => void) | undefined;
+
 async function getWorker(onProgress?: (status: string, ratio: number) => void): Promise<TWorker> {
   clearTimeout(idleTimer);
+  notify = onProgress;
   if (worker) return worker;
   starting ??= (async () => {
     const T = await import("tesseract.js");
@@ -45,7 +49,7 @@ async function getWorker(onProgress?: (status: string, ratio: number) => void): 
       corePath: abs("ocr/core/"),
       langPath: abs("ocr/lang"),
       gzip: true,
-      logger: (m) => onProgress?.(m.status, m.progress),
+      logger: (m) => notify?.(m.status, m.progress),
     });
     worker = w;
     return w;
@@ -76,12 +80,24 @@ export async function recognizeCanvas(canvas: HTMLCanvasElement, onProgress?: (s
   return recognizeWith(await getWorker(onProgress), canvas, 10);
 }
 
+/** Durdur'a basıldı ya da belge kapandı. */
+export class OcrStopped extends Error {}
+
+/** tesseract.js, işçi kapatılınca süren tanımayı hiç sonuçlandırmaz: bekleyenler buradan bırakılır. */
+const waiting = new Set<(e: Error) => void>();
+
 async function recognizeWith(w: TWorker, canvas: HTMLCanvasElement, minConfidence = 20): Promise<OcrPage> {
   busy++;
   let data: Awaited<ReturnType<TWorker["recognize"]>>["data"];
+  let stopper: (e: Error) => void = () => {};
   try {
-    ({ data } = await w.recognize(canvas, {}, { blocks: true, text: true }));
+    ({ data } = await new Promise<Awaited<ReturnType<TWorker["recognize"]>>>((resolve, reject) => {
+      stopper = reject;
+      waiting.add(reject);
+      w.recognize(canvas, {}, { blocks: true, text: true }).then(resolve, reject);
+    }));
   } finally {
+    waiting.delete(stopper);
     busy--;
     armIdle();
   }
@@ -105,6 +121,7 @@ export async function stopOcr(): Promise<void> {
   clearTimeout(idleTimer);
   const w = worker;
   worker = null;
+  for (const stop of [...waiting]) stop(new OcrStopped("Metin tanıma durduruldu"));
   await w?.terminate();
 }
 

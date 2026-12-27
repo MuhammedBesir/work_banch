@@ -30,6 +30,7 @@ export class FloatBar {
   readonly el: HTMLElement;
   private bar: HTMLElement;
   private idleTimer = 0;
+  private life = new AbortController();
   mode: "new" | "applied" | null = null;
 
   constructor(private actions: FloatActions) {
@@ -42,7 +43,13 @@ export class FloatBar {
     // Başka yere tıklanınca kapanır (sayfadaki yeni seçim çubuğu yeniden açar).
     document.addEventListener("mousedown", (e) => {
       if (this.open && !this.el.contains(e.target as Node)) this.hide();
-    }, true);
+    }, { capture: true, signal: this.life.signal });
+  }
+
+  /** Belge kapandı: genel dinleyici kalırsa kapanan PDF bellekte tutulurdu. */
+  destroy(): void {
+    this.hide();
+    this.life.abort();
   }
 
   get open(): boolean {
