@@ -333,13 +333,21 @@ async function wipeAll(): Promise<void> {
     danger: true,
   });
   if (!ok) return;
-  await db.clearAll();
-  await deleteAllCopies();
-  settings = await db.loadSettings();
-  applySettings();
+  // Önce belge kapanır ve yazma kilitlenir; sonra silinir. Sayfa yenilenir: bellekte ve süren işlerde de bir şey kalmaz.
   closeReader();
-  await showHome();
-  toast("Tüm veriler silindi");
+  db.sealWrites(true);
+  try {
+    await db.clearAll();
+    await deleteAllCopies();
+  } catch (err) {
+    db.sealWrites(false);
+    console.error(err);
+    toast("Veriler silinemedi. Sayfayı yenileyip yeniden dene.", undefined, 7000);
+    await showHome();
+    return;
+  }
+  try { sessionStorage.setItem("defter.wiped", "1"); } catch { /* depolama kapalı */ }
+  location.reload();
 }
 
 // ---------- Dosya açma ----------
@@ -525,7 +533,8 @@ async function organize(rec: FileRecord, what: import("./ui/home").Organize): Pr
       ? await confirmDialog({ title: "Not defteri silinsin mi?", text: `„${cur.name}" bu uygulamada oluşturuldu ve başka yerde kopyası yok. Silersen yazdıklarınla birlikte geri getirilemez. Saklamak istersen önce defteri açıp dışa aktar.`, ok: "Kalıcı olarak sil", danger: true })
       : await confirmDialog({ title: "Listeden kaldırılsın mı?", text: `„${cur.name}" son açılanlardan kalkar. Vurgu ve notların silinmez; aynı dosyayı açınca geri gelir.`, ok: "Kaldır" });
     if (!ok) return;
-    await db.deleteFile(cur.hash);
+    if (cur.notebook) await db.deleteFileData(cur.hash);
+    else await db.deleteFile(cur.hash);
     await deleteCopy(cur.hash);
     await refreshRecent();
     return;
@@ -2889,6 +2898,10 @@ async function boot(): Promise<void> {
     if (f) void openFile(f, handles[files.indexOf(f)] as FsHandle);
   });
   await showHome();
+  try {
+    if (sessionStorage.getItem("defter.wiped")) toast("Tüm veriler silindi");
+    sessionStorage.removeItem("defter.wiped");
+  } catch { /* depolama kapalı */ }
 }
 
 void boot().catch((err) => {

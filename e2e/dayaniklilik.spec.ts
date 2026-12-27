@@ -112,3 +112,24 @@ test("Arama kutusu ve vurgu zoom'da metnin üstünde kalır; notlu vurgu işaret
   const after = [...(await rel(".cm-searchhit")), ...(await rel(".cm-hlrect"))];
   after.forEach((v, i) => expect(Math.abs(v - before[i])).toBeLessThan(0.005));
 });
+
+test("Tüm verileri sil: belge açıkken ve arka planda tanıma sürerken geriye kayıt kalmaz", async ({ page, browserName }, info) => {
+  test.skip(browserName !== "chromium" || info.project.name !== "chromium", "OCR yalnızca masaüstü Chromium'da denenir");
+  await page.goto("/");
+  await dropPdf(page, "tarama.pdf");
+  await page.getByRole("button", { name: "Metni tanıt (OCR)" }).click();
+  await expect(page.locator(".cm-band")).toContainText("Sayfa okunuyor", { timeout: 30_000 });
+  await page.locator(".cm-bar__file").click();
+  await page.getByRole("menuitem", { name: "Ayarlar" }).click();
+  await page.getByRole("button", { name: /tüm verileri sil/ }).click();
+  await page.locator(".cm-dialog").getByRole("button", { name: /vurguyu sil/ }).click();
+  await expect(page.locator(".cm-toast")).toContainText("Tüm veriler silindi");
+  await page.waitForTimeout(1500);
+  const left = await page.evaluate(async () => {
+    const [{ name }] = await indexedDB.databases();
+    const db = await new Promise<IDBDatabase>((res) => { const o = indexedDB.open(name!); o.onsuccess = () => res(o.result); });
+    const keys = (s: string) => new Promise<IDBValidKey[]>((res) => { const q = db.transaction(s).objectStore(s).getAllKeys(); q.onsuccess = () => res(q.result); });
+    return { files: await keys("files"), meta: (await keys("meta")).filter((k) => /^(ocr|ai|hw|thumb|quiz|copy):/.test(String(k))) };
+  });
+  expect(left).toEqual({ files: [], meta: [] });
+});

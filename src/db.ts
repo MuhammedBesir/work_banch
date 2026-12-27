@@ -79,8 +79,17 @@ export function saveStatus(): { pending: number; error: unknown } {
 export function whenSaved(): Promise<void> {
   return pending ? new Promise((resolve) => idleWaiters.push(resolve)) : Promise.resolve();
 }
+/** "Tüm verileri sil" başladı: arka planda süren iş (OCR, AI cevabı, ses kaydı) sildikten sonra yeniden yazamasın. */
+let sealed = false;
+export function sealWrites(on: boolean): void {
+  sealed = on;
+}
+/** Kalıcı silinen dosyalar: geç biten iş onlara kayıt ekleyemez. Dosya yeniden açılırsa (putFile) kalkar. */
+const gone = new Set<string>();
+
 /** Yazma, veritabanı açılmayı beklerken de "bekleyen" sayılır: whenSaved() onu da bekler. */
 async function rw(name: string): Promise<IDBTransaction> {
+  if (sealed) throw new Error("Veriler siliniyor; yeni kayıt yazılmaz");
   pending++;
   saveState.dispatchEvent(new Event("change"));
   let db: IDBDatabase;
@@ -106,6 +115,7 @@ export async function getFile(hash: string): Promise<FileRecord | undefined> {
 }
 
 export async function putFile(rec: FileRecord): Promise<void> {
+  gone.delete(rec.hash);
   await wrap((await store("files", "readwrite")).put(rec));
 }
 
@@ -214,6 +224,7 @@ export async function metaKeys(prefix: string): Promise<string[]> {
 }
 
 export async function putMeta(key: string, value: unknown): Promise<void> {
+  if (gone.has(key.slice(key.indexOf(":") + 1))) return;
   await wrap((await store("meta", "readwrite")).put(value, key));
 }
 
@@ -255,11 +266,32 @@ export async function recordingsFor(fileHash: string): Promise<Recording[]> {
 }
 
 export async function putRecording(r: Recording): Promise<void> {
+  if (gone.has(r.fileHash)) return;
   await wrap((await store("recordings", "readwrite")).put(r));
 }
 
 export async function deleteRecording(id: string): Promise<void> {
   await wrap((await store("recordings", "readwrite")).delete(id));
+}
+
+const FILE_META = ["ai", "ocr", "hw", "thumb", "quiz"];
+
+/** Dosyayı ve ona bağlı her şeyi (vurgu, yazı, kart, ses kaydı, sohbet, tanınan metin, kapak) tek işlemde siler. */
+export async function deleteFileData(hash: string): Promise<void> {
+  gone.add(hash);
+  const lists = ["highlights", "marks", "cards", "recordings"];
+  const tx = track((await open()).transaction(["files", "meta", ...lists], "readwrite"));
+  for (const name of lists) {
+    const s = tx.objectStore(name);
+    const keys = s.index("fileHash").getAllKeys(hash);
+    keys.onsuccess = () => keys.result.forEach((k) => s.delete(k));
+  }
+  for (const k of FILE_META) tx.objectStore("meta").delete(`${k}:${hash}`);
+  tx.objectStore("files").delete(hash);
+  await new Promise<void>((resolve, reject) => {
+    tx.oncomplete = () => resolve();
+    tx.onerror = tx.onabort = () => reject(tx.error);
+  });
 }
 
 /** Dosyanın içeriği değişince (not defterine sayfa eklendi) bütün verisini yeni özete taşı. */
@@ -275,7 +307,7 @@ export async function moveFileData(from: string, to: string): Promise<void> {
       tx.onerror = () => reject(tx.error);
     });
   }
-  for (const k of ["ai", "ocr", "hw", "thumb", "quiz"]) {
+  for (const k of FILE_META) {
     const v = await getMeta(`${k}:${from}`);
     if (v === undefined) continue;
     await putMeta(`${k}:${to}`, v);

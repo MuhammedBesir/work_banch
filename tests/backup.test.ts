@@ -47,4 +47,31 @@ describe("yedek", () => {
     await db.saveSettings({ ...now, ai: { ...now.ai, models: { ...now.ai.models, gemini: "gemini-flash-latest" } } });
     expect((await db.loadSettings()).ai.models.gemini).toBe("gemini-flash-latest");
   });
+
+  it("kalıcı silme dosyaya bağlı her şeyi siler; geç biten iş geri yazamaz; diğer dosyalar durur", async () => {
+    const file = (hash: string) => ({ hash, name: `${hash}.pdf`, size: 1, pageCount: 1, lastPage: 0, lastOpened: 1, bookmarks: [] });
+    for (const h of ["nb", "diger"]) {
+      await db.putFile(file(h));
+      await db.putHighlight({ id: `x-${h}`, fileHash: h, page: 0, color: 1, rects: [[0, 0, 1, 1]], text: "t", note: "", createdAt: 1, updatedAt: 1 });
+      await db.putMark({ id: `m-${h}`, fileHash: h, page: 0, kind: "text", color: "blue", box: [0, 0, 1, 1], text: "gizli", createdAt: 1, updatedAt: 1 });
+      await db.putMeta(`ai:${h}`, ["sohbet"]);
+      await db.putMeta(`ocr:${h}`, { 0: "metin" });
+    }
+    await db.deleteFileData("nb");
+    await db.putMeta("ocr:nb", { 0: "geç kalan" });
+    expect(await db.getFile("nb")).toBeUndefined();
+    expect([...(await db.highlightsFor("nb")), ...(await db.marksFor("nb"))]).toEqual([]);
+    expect([await db.getMeta("ai:nb"), await db.getMeta("ocr:nb")]).toEqual([undefined, undefined]);
+    expect(await db.marksFor("diger")).toHaveLength(1);
+    expect(await db.getMeta("ai:diger")).toEqual(["sohbet"]);
+  });
+
+  it("tüm verileri silerken süren iş yazamaz", async () => {
+    db.sealWrites(true);
+    await db.clearAll();
+    await expect(db.putMeta("ocr:diger", 1)).rejects.toThrow();
+    db.sealWrites(false);
+    expect(await db.getMeta("ocr:diger")).toBeUndefined();
+    expect(db.saveStatus().pending).toBeFalsy();
+  });
 });
